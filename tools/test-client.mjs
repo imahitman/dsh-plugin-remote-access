@@ -110,7 +110,9 @@ let serverConfig = {
   port: 19388,
   maxConnections: 66,
   logLevel: 'silent',
-  accessCode: '864209',
+  // The host endpoint is write-only for the access code: it sends '' plus a flag.
+  accessCode: '',
+  hasAccessCode: true,
   remoteLayout: 'auto',
 };
 let serverRevision = 3;
@@ -190,29 +192,29 @@ await sleep(80);
 
 check('远程页面：从插件端点读到端口', valueOf('port') === '19388', JSON.stringify(valueOf('port')));
 check('远程页面：读到并发上限', valueOf('maxConnections') === '66', JSON.stringify(valueOf('maxConnections')));
-check('远程页面：读到访问密码', valueOf('accessCode') === '864209', JSON.stringify(valueOf('accessCode')));
-check('远程页面：0 值显示成空（让占位符露出）', byKey(tree, 'port-i')?.props?.placeholder === '0=随机');
-check('远程页面：页脚显示配置来源，不再是共享 profile', allText(tree).includes(CONFIG_FILE) && allText(tree).includes('插件不读也不写共享 profile'));
+check('远程页面：访问密码不回显（只写字段）', valueOf('accessCode') === '', JSON.stringify(valueOf('accessCode')));
+check('远程页面：0 值显示成空（让占位符露出）', byKey(tree, 'port-i')?.props?.placeholder === '0=random');
+check('远程页面：页脚显示配置来源，不再是共享 profile', allText(tree).includes(CONFIG_FILE) && allText(tree).includes('the plugin neither reads nor writes a shared profile'));
 
 // 保存：只提交改动字段，并带 revision
 byKey(tree, 'port-i').props.onChange({ target: { value: '19389' } });
 await sleep(10);
-buttons(tree).find((b) => textOf(b) === '保存').props.onClick();
+buttons(tree).find((b) => textOf(b) === 'Save').props.onClick();
 await sleep(80);
 const postCall = fetchCalls.find((c) => c.url.startsWith(CONFIG_PATH) && String(c.init.method ?? '').toUpperCase() === 'POST');
 const postBody = postCall ? JSON.parse(String(postCall.init.body)) : null;
 check('保存：只把改动过的字段提交给插件端点', postBody !== null && JSON.stringify(Object.keys(postBody.patch)) === '["port"]' && postBody.patch.port === 19389, JSON.stringify(postBody));
 check('保存：带上了 revision 栅栏', postBody?.revision === 3, String(postBody?.revision));
 check('保存：服务端文件更新后再渲染出新值', serverConfig.port === 19389 && valueOf('port') === '19389', JSON.stringify(serverConfig.port));
-check('保存：页面提示已保存', allText(tree).includes('已保存'));
+check('保存：页面提示已保存', allText(tree).includes('Saved'));
 
 // 409：别处改过 → 不当成功，提示重新读取
 serverRevision += 1;
 byKey(tree, 'maxConnections-i').props.onChange({ target: { value: '12' } });
 await sleep(10);
-buttons(tree).find((b) => textOf(b) === '保存').props.onClick();
+buttons(tree).find((b) => textOf(b) === 'Save').props.onClick();
 await sleep(80);
-check('保存冲突：提示「重新读取」而不是谎报成功', allText(tree).includes('重新读取') || allText(tree).includes('写入被拒绝'), allText(tree).split('\n').find((t) => t.includes('拒绝') || t.includes('重新读取')) ?? '');
+check('保存冲突：提示「重新读取」而不是谎报成功', allText(tree).includes('Reload') || allText(tree).includes('Write rejected'), allText(tree).split('\n').find((t) => t.includes('拒绝') || t.includes('重新读取')) ?? '');
 
 // 读失败：页面上看得见，不是空白
 configFails = true;
@@ -220,7 +222,7 @@ plugin.apply(makeCtx({ isLoopback: false }));
 react.resetAll();
 render();
 await sleep(120);
-check('读失败：页面写明「读不到本用户配置」', allText(tree).includes('读不到本用户配置'), allText(tree).match(/读不到本用户配置[^\n]*/)?.[0] ?? '');
+check('读失败：页面写明「读不到本用户配置」', allText(tree).includes("Cannot read this user's config"), allText(tree).match(/Cannot read this user's config[^\n]*/)?.[0] ?? '');
 configFails = false;
 serverRevision += 1;
 
@@ -237,7 +239,7 @@ check('本机页面：同样从插件端点读到 64', valueOf('maxConnections')
 const beforeLocalPosts = fetchCalls.filter((c) => c.url.startsWith(CONFIG_PATH) && String(c.init.method ?? '').toUpperCase() === 'POST').length;
 byKey(tree, 'maxConnections-i').props.onChange({ target: { value: '70' } });
 await sleep(10);
-buttons(tree).find((b) => textOf(b) === '保存').props.onClick();
+buttons(tree).find((b) => textOf(b) === 'Save').props.onClick();
 await sleep(80);
 const afterLocalPosts = fetchCalls.filter((c) => c.url.startsWith(CONFIG_PATH) && String(c.init.method ?? '').toUpperCase() === 'POST').length;
 check('本机页面：保存走的也是同一个插件端点（没有 configForms）', afterLocalPosts === beforeLocalPosts + 1);

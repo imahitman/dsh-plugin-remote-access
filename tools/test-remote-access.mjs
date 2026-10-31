@@ -113,9 +113,13 @@ const makeCtx = (extra = {}) => {
 
 const readUrl = (file) => {
   const text = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
-  const m = /远程访问网址: (\S+)/.exec(text);
-  return { text, url: m && m[1] !== '（尚未生成）' ? m[1] : '' };
+  // The fork prints English; keep accepting the upstream Chinese label so a merge stays easy.
+  const m = /(?:Remote access URL|远程访问网址): (\S+)/.exec(text);
+  return { text, url: m && m[1] !== '（尚未生成）' && m[1] !== '(not generated yet)' ? m[1] : '' };
 };
+
+/** 状态文件里的监听端口：同样同时接受英文标签与上游的中文标签 */
+const URL_PORT = /(?:Remote access URL|远程访问网址): http:\/\/127\.0\.0\.1:(\d+)/;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -170,9 +174,10 @@ check('Origin 一并改写', body.includes(`origin=http://127.0.0.1:${upPort}`),
 check('补上 x-forwarded-for', /xff=127\.0\.0\.1/.test(body), (body.match(/xff=[^ ]+/) ?? [''])[0]);
 
 // ---- 场景 2：WebSocket 升级透传 ----
+// 升级请求现在也要过访问门：带一张上游认得的 DSH cookie 才算已授权（伪造的名字不再算数）。
 const ws = await new Promise((resolve) => {
   const sock = net.connect(port1, '127.0.0.1', () => {
-    sock.write(`GET /ws HTTP/1.1\r\nHost: 127.0.0.1:${port1}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n`);
+    sock.write(`GET /ws HTTP/1.1\r\nHost: 127.0.0.1:${port1}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nCookie: dsh-auth-fresh=1\r\n\r\n`);
   });
   let d = '';
   sock.on('data', (c) => {
@@ -189,6 +194,23 @@ const ws = await new Promise((resolve) => {
   }, 2000);
 });
 check('WebSocket 101 与数据透传', ws.includes('101') && ws.includes('hello-ws'), ws.split('\r\n')[0]);
+
+// 同一实例：不带凭据的升级必须被拒（以前只看网段，HTTP 的门形同虚设）
+const wsDenied = await new Promise((resolve) => {
+  const sock = net.connect(port1, '127.0.0.1', () => {
+    sock.write(`GET /ws HTTP/1.1\r\nHost: 127.0.0.1:${port1}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n`);
+  });
+  let d = '';
+  sock.on('data', (c) => { d += c.toString(); });
+  sock.on('error', () => resolve(d));
+  sock.on('close', () => resolve(d));
+  setTimeout(() => { sock.destroy(); resolve(d || '(超时)'); }, 2000);
+});
+check(
+  'WebSocket 升级未授权 → 401，不再透传',
+  /HTTP\/1\.1 401/.test(wsDenied) && !/hello-ws/.test(wsDenied),
+  JSON.stringify(wsDenied.split('\r\n')[0] ?? ''),
+);
 
 // ---- 场景 3：对端不在允许网段 → 403 ----
 fs.writeFileSync(statusFile, '');
@@ -235,9 +257,9 @@ const dispose4 = apply(makeCtx(), unlockCfg);
 await sleep(400);
 const s4 = readUrl(statusFile2);
 const port4 = s4.url ? Number(new URL(s4.url).port) : 0;
-check('解锁模式：状态文件给出裸地址与密码状态', /手机访问: http:\/\/127\.0\.0\.1:\d+\//.test(s4.text) && s4.text.includes('未设置') === false);
+check('解锁模式：状态文件给出裸地址与密码状态', /Phone access: http:\/\/127\.0\.0\.1:\d+\//.test(s4.text) && s4.text.includes('not set') === false);
 check('解锁模式：密码不进状态文件', !s4.text.includes('864209'));
-check('本用户配置：状态文件写明唯一配置源', s4.text.includes(localConfigPath()) && s4.text.includes('唯一配置源'));
+check('本用户配置：状态文件写明唯一配置源', s4.text.includes(localConfigPath()) && s4.text.includes('the only config source'));
 
 const nav = await call(port4, { headers: { accept: 'text/html' } });
 check('裸地址拿到解锁页（不复制 token）', nav.status === 200 && nav.body.includes('/__remote_access__/unlock'), `HTTP ${nav.status}`);
@@ -280,6 +302,33 @@ const cookie = setCookie.split(';')[0];
 const unlocked = await call(port5, { headers: { cookie, accept: 'text/html' } });
 check('解锁后直达上游', unlocked.status === 200 && unlocked.body.includes('upstream host='), `HTTP ${unlocked.status}`);
 check('服务端补票：浏览器看不到 token', unlocked.body.includes('token=TESTTOKEN'), (unlocked.body.match(/token=\S*/) ?? [''])[0]);
+
+// 配置端点：只有真凭据能读；访问密码是「只写」的，响应里永远不回显
+const forgedCfg = await call(port5, {
+  path: '/__remote_access__/config',
+  headers: { cookie: 'dsh-auth-stale=1', accept: 'application/json' },
+});
+check(
+  '配置端点（远程）：伪造 dsh-auth-* cookie 不再放行',
+  forgedCfg.status === 401,
+  `HTTP ${forgedCfg.status}`,
+);
+const anonCfg = await call(port5, { path: '/__remote_access__/config', headers: { accept: 'application/json' } });
+check('配置端点（远程）：没有凭据一律 401', anonCfg.status === 401, `HTTP ${anonCfg.status}`);
+const unlockedCfg = await call(port5, {
+  path: '/__remote_access__/config',
+  headers: { cookie, accept: 'application/json' },
+});
+let unlockedJson = null;
+try { unlockedJson = JSON.parse(unlockedCfg.body); } catch { /* 非 JSON */ }
+check(
+  '配置端点（远程）：放行 cookie 读到配置，访问密码只写不回显',
+  unlockedCfg.status === 200 &&
+    unlockedJson?.ok === true &&
+    unlockedJson?.config?.accessCode === '' &&
+    unlockedJson?.config?.hasAccessCode === true,
+  JSON.stringify({ status: unlockedCfg.status, accessCode: unlockedJson?.config?.accessCode, has: unlockedJson?.config?.hasAccessCode }),
+);
 
 // 已授权但 URL 上带着旧票：转发前必须换成本实例当前这张，否则 DSH 会回它自己的 401
 const swapped = await call(port5, {
@@ -346,8 +395,12 @@ const cfgCallReal = (method, body, headers = { 'content-type': 'application/json
 const gotCfg = await cfgCallReal('GET');
 check(
   '配置端点：GET 返回本用户配置与固定路径',
-  gotCfg.status === 200 && gotCfg.body.ok === true && gotCfg.body.config.accessCode === '864209' && gotCfg.body.path === localConfigPath(),
-  JSON.stringify({ status: gotCfg.status, path: gotCfg.body.path }),
+  gotCfg.status === 200 &&
+    gotCfg.body.ok === true &&
+    gotCfg.body.config.accessCode === '' &&
+    gotCfg.body.config.hasAccessCode === true &&
+    gotCfg.body.path === localConfigPath(),
+  JSON.stringify({ status: gotCfg.status, path: gotCfg.body.path, accessCode: gotCfg.body.config?.accessCode }),
 );
 const revCfg = gotCfg.body.revision;
 const postCfg = await cfgCallReal('POST', JSON.stringify({ patch: { maxConnections: 9 }, revision: revCfg }));
@@ -382,9 +435,9 @@ const disposeFb1 = apply(makeCtx(), {
 });
 await sleep(900);
 const fbText1 = readUrl(fbStatus1).text;
-const fbPort1 = Number(/远程访问网址: http:\/\/127\.0\.0\.1:(\d+)/.exec(fbText1)?.[1] ?? 0);
+const fbPort1 = Number(URL_PORT.exec(fbText1)?.[1] ?? 0);
 check('端口被占用：没有卡死，换端口后照常监听', fbPort1 > 0 && fbPort1 !== busyPort, `${busyPort} → ${fbPort1}`);
-check('端口被占用：诊断里写明原因', fbText1.includes('已被占用'));
+check('端口被占用：诊断里写明原因', fbText1.includes('is already in use'));
 check('端口被占用：实际端口写进本用户配置', currentConfig().port === fbPort1, JSON.stringify(currentConfig().port));
 const fbHome = currentHome;
 disposeFb1();
@@ -393,7 +446,7 @@ await sleep(200);
 const fbStatus2 = path.join(os.tmpdir(), `ra-fb2-${Date.now()}.txt`);
 const disposeFb2 = indexModule.apply(Object.assign(makeCtx(), {}));
 await sleep(600);
-const fbPort2 = Number(/远程访问网址: http:\/\/127\.0\.0\.1:(\d+)/.exec(readUrl(fbStatus1).text)?.[1] ?? 0);
+const fbPort2 = Number(URL_PORT.exec(readUrl(fbStatus1).text)?.[1] ?? 0);
 check('端口被占用：重启后仍用记住的端口', fbPort2 === fbPort1 && fbPort2 > 0, `${fbPort1} / ${fbPort2}`);
 disposeFb2();
 await new Promise((r) => occupier.close(r));
@@ -497,11 +550,11 @@ await new Promise((r) => setTimeout(r, 400));
 const illegalText = fs.readFileSync(illegalFile, 'utf8');
 check(
   '非法密码不再静默失效：日志/状态文件里明确写出来',
-  illegalText.includes('「访问密码」没生效'),
-  (illegalText.match(/「访问密码」没生效[^\n]*/) ?? ['(没有告警)'])[0].slice(0, 60),
+  illegalText.includes('The access password did not take effect'),
+  (illegalText.match(/The access password did not take effect[^\n]*/) ?? ['(没有告警)'])[0].slice(0, 60),
 );
 check('非法密码不会回显进状态文件', !illegalText.includes('12-34-56'));
-const illegalPort = Number(/远程访问网址: http:\/\/127\.0\.0\.1:(\d+)/.exec(illegalText)?.[1] ?? 0);
+const illegalPort = Number(URL_PORT.exec(illegalText)?.[1] ?? 0);
 check('非法密码时仍然照常监听（不带解锁页）', illegalPort > 0, String(illegalPort));
 dispose8();
 
@@ -516,8 +569,8 @@ const dispose9 = apply(makeCtx(), {
   accessCode: '1433223m',
 });
 await new Promise((r) => setTimeout(r, 400));
-const alphaPort = Number(/远程访问网址: http:\/\/127\.0\.0\.1:(\d+)/.exec(fs.readFileSync(alphaFile, 'utf8'))?.[1] ?? 0);
-check('字母密码：状态文件认作已设置', /解锁密码: 已设置/.test(fs.readFileSync(alphaFile, 'utf8')));
+const alphaPort = Number(URL_PORT.exec(fs.readFileSync(alphaFile, 'utf8'))?.[1] ?? 0);
+check('字母密码：状态文件认作已设置', /Unlock password: set/.test(fs.readFileSync(alphaFile, 'utf8')));
 const alphaNav = await call(alphaPort, { headers: { accept: 'text/html' } });
 check('字母密码：裸地址给解锁页', alphaNav.status === 200 && alphaNav.body.includes('/__remote_access__/unlock'), `HTTP ${alphaNav.status}`);
 const alphaOk = await unlockO(alphaPort, 'code=1433223m');
@@ -535,7 +588,7 @@ const dispose10 = apply(makeCtx(), {
   // 上游只有在带票时才放行：这里模拟「浏览器带了 DSH 认不出的 cookie」
 });
 await new Promise((r) => setTimeout(r, 400));
-const noCredPort = Number(/远程访问网址: http:\/\/127\.0\.0\.1:(\d+)/.exec(fs.readFileSync(noCredFile, 'utf8'))?.[1] ?? 0);
+const noCredPort = Number(URL_PORT.exec(fs.readFileSync(noCredFile, 'utf8'))?.[1] ?? 0);
 
 // 一张作废的票、浏览器里也没有任何 DSH cookie → 判不出身份 → 原样透传 → 上游 401
 // （带 dsh-auth- cookie 的情况属于「已授权但 cookie 失效」，那条路是自动补票，见场景 5d）
@@ -548,18 +601,18 @@ check(
   !staleTicket.body.includes('dsh web authentication required'),
   staleTicket.body.slice(0, 60),
 );
-check('作废的票：给出中文说明页', staleTicket.body.includes('这次没能通过校验'));
+check('作废的票：给出说明页', staleTicket.body.includes('could not be verified'));
 check(
   '作废的票：说明页里绝不带 token',
   !/token=[A-Za-z0-9]/.test(staleTicket.body),
   (staleTicket.body.match(/token=\S*/) ?? ['(无)'])[0],
 );
 check('作废的票：状态码仍然是 401（不假装通过）', staleTicket.status === 401, `HTTP ${staleTicket.status}`);
-check('作废的票：说的是「票已作废」而不是「没带票」', staleTicket.body.includes('已经作废'));
+check('作废的票：说的是「票已作废」而不是「没带票」', staleTicket.body.includes('has expired'));
 
 // 完全没带票
 const noCredTicket = await call(noCredPort, { headers: { accept: 'text/html' } });
-check('完全没带票：也回中文说明页', noCredTicket.status === 401 && noCredTicket.body.includes('这次没能通过校验'));
+check('完全没带票：也回说明页', noCredTicket.status === 401 && noCredTicket.body.includes('could not be verified'));
 
 // 子资源（非导航）的 401 必须保持原样，别把机器可读的错误换成 HTML
 const subResource = await call(noCredPort, {
@@ -584,7 +637,7 @@ const dispose11 = apply(makeCtx(), {
   accessCode: '864209',
 });
 await new Promise((r) => setTimeout(r, 400));
-const reUnlockPort = Number(/远程访问网址: http:\/\/127\.0\.0\.1:(\d+)/.exec(fs.readFileSync(reUnlockFile, 'utf8'))?.[1] ?? 0);
+const reUnlockPort = Number(URL_PORT.exec(fs.readFileSync(reUnlockFile, 'utf8'))?.[1] ?? 0);
 // 浏览器里有一张「本插件发过的」放行 cookie（值为过期的那张）→ authorize 认它，
 // 于是直接进上游；上游照着「cookie + 没票」回 401 → 插件必须回到解锁页。
 const staleUnlock = await call(reUnlockPort, {
@@ -626,7 +679,7 @@ const dispose12 = apply(makeCtx(), {
   timeoutMs: 0,
 });
 await new Promise((r) => setTimeout(r, 400));
-const slowProxyPort = Number(/远程访问网址: http:\/\/127\.0\.0\.1:(\d+)/.exec(fs.readFileSync(slowFile, 'utf8'))?.[1] ?? 0);
+const slowProxyPort = Number(URL_PORT.exec(fs.readFileSync(slowFile, 'utf8'))?.[1] ?? 0);
 const slowStart = Date.now();
 const slow = await call(slowProxyPort, { path: slowPath });
 const slowMs = Date.now() - slowStart;
@@ -657,7 +710,7 @@ const dispose13 = apply(makeCtx(), {
   timeoutMs: 500, // 头立刻就到；正文 1.2 秒后才完 —— 超时必须只作用于「等头」
 });
 await new Promise((r) => setTimeout(r, 400));
-const headProxyPort = Number(/远程访问网址: http:\/\/127\.0\.0\.1:(\d+)/.exec(fs.readFileSync(headFile, 'utf8'))?.[1] ?? 0);
+const headProxyPort = Number(URL_PORT.exec(fs.readFileSync(headFile, 'utf8'))?.[1] ?? 0);
 const headRes = await call(headProxyPort, { path: '/anything' });
 check(
   'timeoutMs 只作用于「等响应头」：正文慢于超时也不会被掐断',
@@ -709,7 +762,7 @@ const dispose14 = apply(makeCtx(), {
   urlFile: brokenFile,
 });
 await new Promise((r) => setTimeout(r, 400));
-const brokenProxyPort = Number(/远程访问网址: http:\/\/127\.0\.0\.1:(\d+)/.exec(fs.readFileSync(brokenFile, 'utf8'))?.[1] ?? 0);
+const brokenProxyPort = Number(URL_PORT.exec(fs.readFileSync(brokenFile, 'utf8'))?.[1] ?? 0);
 const brokenRes = await Promise.race([
   callUntilClose(brokenProxyPort, { path: '/x' }).then((r) => ({ ...r, hung: false })),
   new Promise((r) => setTimeout(() => r({ why: 'timeout', status: 0, body: '', hung: true }), 3000)),
@@ -752,7 +805,7 @@ const dispose15 = apply(makeCtx(), {
   logLevel: 'debug',
 });
 await new Promise((r) => setTimeout(r, 400));
-const lateProxyPort = Number(/远程访问网址: http:\/\/127\.0\.0\.1:(\d+)/.exec(fs.readFileSync(lateFile, 'utf8'))?.[1] ?? 0);
+const lateProxyPort = Number(URL_PORT.exec(fs.readFileSync(lateFile, 'utf8'))?.[1] ?? 0);
 
 const uncaught = [];
 const collectUncaught = (err) => uncaught.push(err);
@@ -774,8 +827,8 @@ try {
 const lateText = fs.readFileSync(lateFile, 'utf8');
 check(
   '下游断开后上游才响应：识别为「下游已断开」并丢弃，不去 pipe',
-  lateText.includes('下游已断开，丢弃这次上游响应'),
-  (lateText.match(/下游已断开[^\n]*/) ?? ['(没有这条记录)'])[0].slice(0, 70),
+  lateText.includes('downstream disconnected, discarding this upstream response'),
+  (lateText.match(/downstream disconnected[^\n]*/) ?? ['(没有这条记录)'])[0].slice(0, 70),
 );
 check(
   '下游断开后上游才响应：不抛未捕获异常（Node ≥ 24 上这条才有牙齿）',
@@ -1096,14 +1149,14 @@ check(
 );
 check(
   '一轮结束：余额/额度不足翻成一句人话（不是把英文栈甩给用户）',
-  finishPolled.finish.ok === false && finishPolled.finish.reason.includes('余额') && finishPolled.finish.message.length > 0,
+  finishPolled.finish.ok === false && finishPolled.finish.reason.includes('balance') && finishPolled.finish.message.length > 0,
   JSON.stringify(finishPolled.finish),
 );
 
-const finishStatusLine = (readUrl(finishFile).text.match(/^一轮结束: .*$/m) ?? ['(没有这一行)'])[0];
+const finishStatusLine = (readUrl(finishFile).text.match(/^Round finished: .*$/m) ?? ['(没有这一行)'])[0];
 check(
   '一轮结束：状态文件里写明最近一次的结论（异常 + 分类）',
-  finishStatusLine.includes('异常结束') && finishStatusLine.includes('余额'),
+  finishStatusLine.includes('ended with an error') && finishStatusLine.includes('balance'),
   finishStatusLine,
 );
 
@@ -1140,12 +1193,12 @@ check(
 );
 check(
   '错误分类：模型输出格式错 / 网络 / 限流 / 凭据 / 上下文 / 服务端 各归各类',
-  describeAgentError({ code: 'MALFORMED_RESPONSE', message: 'bad json' }).reason.includes('格式') &&
-    describeAgentError({ code: 'ECONNREFUSED' }).reason.includes('网络') &&
-    describeAgentError({ code: 'RATE_LIMIT' }).reason.includes('限流') &&
-    describeAgentError({ code: 'INVALID_CREDENTIAL' }).reason.includes('凭据') &&
-    describeAgentError({ code: 'CONTEXT_WINDOW_EXCEEDED' }).reason.includes('上下文') &&
-    describeAgentError({ code: 'SERVER', message: 'HTTP 503' }).reason.includes('服务端'),
+  describeAgentError({ code: 'MALFORMED_RESPONSE', message: 'bad json' }).reason.includes('format') &&
+    describeAgentError({ code: 'ECONNREFUSED' }).reason.includes('Network') &&
+    describeAgentError({ code: 'RATE_LIMIT' }).reason.includes('Rate limited') &&
+    describeAgentError({ code: 'INVALID_CREDENTIAL' }).reason.includes('Credentials') &&
+    describeAgentError({ code: 'CONTEXT_WINDOW_EXCEEDED' }).reason.includes('Context') &&
+    describeAgentError({ code: 'SERVER', message: 'HTTP 503' }).reason.includes('server'),
   [
     describeAgentError({ code: 'MALFORMED_RESPONSE' }).reason,
     describeAgentError({ code: 'ECONNREFUSED' }).reason,
@@ -1157,7 +1210,7 @@ check(
 );
 check(
   '错误分类：认不出来的错误老实说「出错」并带上原文（不编造分类）',
-  describeAgentError(new Error('something weird happened')).reason === '出错' &&
+  describeAgentError(new Error('something weird happened')).reason === 'Error' &&
     describeAgentError(new Error('something weird happened')).detail.includes('something weird'),
   JSON.stringify(describeAgentError(new Error('something weird happened'))),
 );
@@ -1809,7 +1862,7 @@ check(
   /"port": 0/.test(onlyText) && /"allowCidrs": \[\s*"127\.0\.0\.0\/8"/.test(onlyText),
   (onlyText.match(/"port": \d+/) ?? [''])[0],
 );
-const onlyPort = Number(/远程访问网址: http:\/\/127\.0\.0\.1:(\d+)/.exec(onlyText)?.[1] ?? 0);
+const onlyPort = Number(URL_PORT.exec(onlyText)?.[1] ?? 0);
 check('配置来源：按 JSON 里的 allowCidrs 监听成功', onlyPort > 0, String(onlyPort));
 
 // 远程（手机）页面的配置端点：走代理，先过访问门

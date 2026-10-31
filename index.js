@@ -24,7 +24,7 @@ import tls from 'node:tls';
 import os from 'node:os';
 import fs from 'node:fs';
 import path from 'node:path';
-import { randomBytes, createHash } from 'node:crypto';
+import { randomBytes, createHash, timingSafeEqual } from 'node:crypto';
 import { pipeline } from 'node:stream';
 
 /** 拉黑的对端地址 → CIDR 文本（IPv4 用 /32，IPv6 用 /128） */
@@ -374,6 +374,39 @@ export function resolveUpstream(ctx, cfg, note) {
 /** 解锁页路径与我们的放行 cookie 名（cookie 密钥落盘持久化，改密码不会把人踢下线） */
 const UNLOCK_PATH = '/__remote_access__/unlock';
 const UNLOCK_COOKIE = 'dsh-ra-ok';
+
+/**
+ * 取一个具名 cookie 的值。
+ * 必须按名字精确匹配：以前用 `cookie.includes('dsh-ra-ok=' + value)`，`xdsh-ra-ok=…` 这种
+ * 名字也会命中，等于给伪造留了一道缝。
+ */
+function cookieNamed(header, name) {
+  for (const part of String(header ?? '').split(';')) {
+    const at = part.indexOf('=');
+    if (at < 0) continue;
+    if (part.slice(0, at).trim() === name) return part.slice(at + 1).trim();
+  }
+  return '';
+}
+
+/** 取请求里第一张 DSH 会话 cookie（名字形如 `dsh-auth-…`），连同它自己的值 */
+function dshAuthCookieOf(header) {
+  for (const part of String(header ?? '').split(';')) {
+    const at = part.indexOf('=');
+    if (at < 0) continue;
+    const name = part.slice(0, at).trim();
+    if (/^dsh-auth-/i.test(name)) return `${name}=${part.slice(at + 1).trim()}`;
+  }
+  return '';
+}
+
+/** 等长比较两个口令：先各自哈希，长度就固定了，比较耗时也不随内容变化 */
+function sameSecret(a, b) {
+  return timingSafeEqual(
+    createHash('sha256').update(String(a)).digest(),
+    createHash('sha256').update(String(b)).digest(),
+  );
+}
 
 /** 安卓外壳轮询「有没有选择在等我」的端点（由本插件的代理自己回答，不落到上游） */
 const NOTIFY_PATH = '/__remote_access__/notify';
@@ -1202,12 +1235,12 @@ function startProxy(addr, cfg, up, note, onListening, gate, choice, cacheStats, 
    * 设置页「缓存」子菜单读的自检：策略口径 + 本次会话的计数 + 最近几条判定 + 流量账。
    * 与通知端点同一套鉴权：没授权不给。带 `?reset=1` 时顺手把流量账清零（复现问题时先清一次）。
    */
-  function handleCache(req, res) {
+  async function handleCache(req, res) {
     if (req.method !== 'GET') {
       deny(res, 405, '405 method not allowed\n');
       return;
     }
-    if (!gate.authorize(req)) {
+    if (!(await gate.authorizeStrict(req))) {
       res.writeHead(401, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
       res.end(JSON.stringify({ ok: false, error: 'unauthorized' }));
       return;
@@ -1258,12 +1291,12 @@ function startProxy(addr, cfg, up, note, onListening, gate, choice, cacheStats, 
    *       宿主本该看不见，这是让它看得见的唯一办法。
    * 没授权（没带票、也没带放行 cookie）一律 401：这里会带上「模型在问什么」，不能白给。
    */
-  function handleNotify(req, res) {
+  async function handleNotify(req, res) {
     if (req.method !== 'GET') {
       deny(res, 405, '405 method not allowed\n');
       return;
     }
-    if (!gate.authorize(req)) {
+    if (!(await gate.authorizeStrict(req))) {
       res.writeHead(401, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
       res.end(JSON.stringify({ ok: false, error: 'unauthorized' }));
       return;
@@ -1331,18 +1364,24 @@ function startProxy(addr, cfg, up, note, onListening, gate, choice, cacheStats, 
     // 边界护栏：这个回调里的任何同步异常都会变成 uncaughtException 并**带走整个 DSH 宿主**
     // （线上真发生过一次：下游已销毁时 pipeline 同步抛 ERR_STREAM_UNABLE_TO_PIPE）。
     // 代理是网络边缘，输入全是不可信的，所以这里必须什么都不许漏出去。
-    try {
-      handleRequest(req, res);
-    } catch (err) {
+    // handleRequest 是 async 的（严格鉴权要向上游核对一次 cookie），拒绝也必须在这里收掉，
+    // 否则会变成 unhandledRejection。
+    const fail = (err) => {
       note('error', `Exception while handling a request (caught; host is unaffected): ${err?.stack ?? err}`);
       try {
         if (!res.headersSent) res.writeHead(500, { 'content-type': 'text/plain; charset=utf-8' });
         res.end('500 internal proxy error\n');
       } catch { /* 下游已经断了 */ }
+    };
+    try {
+      const pending = handleRequest(req, res);
+      if (pending && typeof pending.catch === 'function') pending.catch(fail);
+    } catch (err) {
+      fail(err);
     }
   });
 
-  function handleRequest(req, res) {
+  async function handleRequest(req, res) {
     const peer = bareIp(req.socket.remoteAddress);
     if (!peerAllowed(peer, cfg) || gate.banned(peer)) {
       note('debug', `Rejected ${peer} → 403 (outside the allowed subnets, on the deny list, or banned)`);
@@ -1352,22 +1391,29 @@ function startProxy(addr, cfg, up, note, onListening, gate, choice, cacheStats, 
 
     // 待答选择端点：由我们自己回答（带了鉴权），不问上游 —— 上游不知道这个协议
     if (choice && String(req.url).split('?')[0] === NOTIFY_PATH) {
-      handleNotify(req, res);
+      await handleNotify(req, res);
       return;
     }
 
     // 手机端缓存策略的自检：设置页「缓存」子菜单展开时才来读它
     if (String(req.url).split('?')[0] === CACHE_PATH) {
-      handleCache(req, res);
+      await handleCache(req, res);
       return;
     }
 
-    // 本插件配置：手机上的设置页直接读写宿主那台机器的本用户 JSON。
-    // 必须先过访问门 —— 这里能读到访问密码、也能改监听端口。
-    if (String(req.url).split('?')[0] === CONFIG_PATH && typeof opts.config === 'function') {
-      if (!gate.authorize(req)) {
+    // This plugin's own config: the phone settings page reads and writes the per-user JSON
+    // on the host. It must pass the strict gate — the response is what carries the listener
+    // settings, and the request can move the port or widen the allowed ranges. A path with
+    // no local handler is answered here rather than proxied, so it can never fall through
+    // to an unauthenticated upstream route.
+    if (String(req.url).split('?')[0] === CONFIG_PATH) {
+      if (!(await gate.authorizeStrict(req))) {
         res.writeHead(401, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
         res.end(JSON.stringify({ ok: false, error: 'unauthorized' }));
+        return;
+      }
+      if (typeof opts.config !== 'function') {
+        deny(res, 404, '404 not found\n');
         return;
       }
       opts.config(req, res);
@@ -1383,7 +1429,7 @@ function startProxy(addr, cfg, up, note, onListening, gate, choice, cacheStats, 
           res.end(unlockPageHtml('Password cannot be empty'));
           return;
         }
-        if (code === gate.accessCode) {
+        if (sameSecret(code, gate.accessCode)) {
           note('info', `${peer} unlocked`);
           res.writeHead(303, {
             location: '/',
@@ -1747,15 +1793,20 @@ function startProxy(addr, cfg, up, note, onListening, gate, choice, cacheStats, 
   // cookie 失效时先靠上面那次「401 → 带票重试」把 cookie 换新（页面导航会走到），WS 自己不做重试。
   server.on('upgrade', (req, socket, head) => {
     // 与 handleRequest 同样的护栏：这里的同步异常一样会变成 uncaughtException 带走宿主。
-    try {
-      handleUpgrade(req, socket, head);
-    } catch (err) {
+    // handleUpgrade 现在是 async 的（严格鉴权要向上游核对 cookie），拒绝也必须在这里收掉。
+    const fail = (err) => {
       note('error', `Exception while handling the WebSocket upgrade (caught): ${err?.stack ?? err}`);
       try { socket.destroy(); } catch { /* 已经断了 */ }
+    };
+    try {
+      const pending = handleUpgrade(req, socket, head);
+      if (pending && typeof pending.catch === 'function') pending.catch(fail);
+    } catch (err) {
+      fail(err);
     }
   });
 
-  function handleUpgrade(req, socket, head) {
+  async function handleUpgrade(req, socket, head) {
     const peer = bareIp(socket.remoteAddress);
     if (!peerAllowed(peer, cfg) || gate.banned(peer)) {
       note('debug', `Rejected WebSocket from ${peer}`);
@@ -1765,6 +1816,19 @@ function startProxy(addr, cfg, up, note, onListening, gate, choice, cacheStats, 
     if (!cfg.allowWebSocket) {
       note('debug', 'allowWebSocket=false, rejecting WebSocket upgrade');
       socket.destroy();
+      return;
+    }
+    // The upgrade used to check the subnet only, so the HTTP gate did not apply to the
+    // realtime channel at all. Same strict check as the plugin's own endpoints: the upstream
+    // must accept the cookie, or the peer must hold the unlock cookie (or the current ticket).
+    let authorized = false;
+    try {
+      authorized = await gate.authorizeStrict(req);
+    } catch { /* 核对失败按未授权处理 */ }
+    if (!authorized) {
+      note('debug', `Rejected WebSocket from ${peer}: not authorized`);
+      try { socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n'); } catch { /* 已经断了 */ }
+      try { socket.destroy(); } catch { /* 已经断了 */ }
       return;
     }
     // 0.2.1 起 Web 可能直接开 HTTPS；WebSocket 也必须跟着走 TLS，
@@ -2002,6 +2066,61 @@ function tlsOptionsOf(up) {
 /** 按上游协议选 http / https 客户端（0.2.1 起 Web 可以自己开 HTTPS） */
 function upstreamClientOf(up) {
   return up?.protocol === 'https:' ? https : http;
+}
+
+/**
+ * Does the upstream really accept this DSH cookie?
+ *
+ * The plugin answers `/__remote_access__/config`, `/notify` and `/cache` itself, so the
+ * upstream never sees those requests. Trusting a cookie because its name starts with
+ * `dsh-auth-` therefore let any peer inside the allowed range read the access code with a
+ * forged header. Here the cookie is replayed once against the upstream index and only a
+ * non-401/403 answer counts. Verdicts are cached per cookie value for 30 seconds (at most
+ * 64 entries), so a page load costs one extra upstream request at most.
+ *
+ * @param up - upstream `{ protocol, host, port }`, or null when the proxy has no target yet
+ * @param cookie - the `dsh-auth-…` pair from the request
+ * @returns whether the upstream accepted the cookie
+ */
+const dshCookieVerdicts = new Map();
+function verifyDshCookie(up, cookie) {
+  if (!up || !cookie) return Promise.resolve(false);
+  const key = createHash('sha256').update(cookie).digest('hex');
+  const hit = dshCookieVerdicts.get(key);
+  if (hit && hit.until > Date.now()) return Promise.resolve(hit.ok);
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (ok) => {
+      if (settled) return;
+      settled = true;
+      if (dshCookieVerdicts.size >= 64) dshCookieVerdicts.clear();
+      dshCookieVerdicts.set(key, { ok, until: Date.now() + 30_000 });
+      resolve(ok);
+    };
+    let req;
+    try {
+      req = upstreamClientOf(up).request({
+        host: up.host,
+        port: up.port,
+        method: 'GET',
+        path: '/',
+        headers: { host: `${up.host}:${up.port}`, cookie, accept: 'text/html' },
+        timeout: 5000,
+        ...tlsOptionsOf(up),
+      }, (res) => {
+        const ok = res.statusCode !== 401 && res.statusCode !== 403;
+        res.resume();
+        res.on('end', () => finish(ok));
+        res.on('error', () => finish(false));
+      });
+    } catch {
+      finish(false);
+      return;
+    }
+    req.on('timeout', () => { req.destroy(); finish(false); });
+    req.on('error', () => finish(false));
+    req.end();
+  });
 }
 
 /** 单次探测上游是否可达（任何 HTTP 状态码都算可达） */
@@ -2418,6 +2537,20 @@ export function apply(ctx) {
    *
    * 鉴权由挂载处负责：代理那侧要求先过访问门；上游 webServer 那侧只服务本机回环页面。
    */
+  /**
+   * The config as the settings page may see it.
+   *
+   * The access code is write-only: a reader gets `accessCode: ''` and
+   * `hasAccessCode: true|false` instead of the secret. Returning it in clear let any caller
+   * that passed the gate — including a forged `dsh-auth-*` cookie before the strict gate
+   * existed — log in with the very value the gate protects. The page still sets a new code
+   * by sending one in a patch; leaving the field blank keeps the current one.
+   */
+  function configView(source) {
+    const plain = pickConfig(source);
+    return { ...plain, accessCode: '', hasAccessCode: Boolean(plain.accessCode) };
+  }
+
   function handleConfig(req, res) {
     const send = (code, body) => {
       try {
@@ -2426,7 +2559,7 @@ export function apply(ctx) {
       } catch { try { res.destroy(); } catch { /* 已经断了 */ } }
     };
     if (req.method === 'GET') {
-      send(200, { ok: true, path: configFile, revision: configRevision, config: { ...pickConfig(cfg) } });
+      send(200, { ok: true, path: configFile, revision: configRevision, config: configView(cfg) });
       return;
     }
     if (req.method !== 'POST') {
@@ -2456,13 +2589,13 @@ export function apply(ctx) {
           error: 'revision mismatch',
           path: configFile,
           revision: configRevision,
-          config: { ...pickConfig(cfg) },
+          config: configView(cfg),
         });
         return;
       }
       try {
         const next = persistConfig({ ...pickConfig(cfg), ...patch }, 'Settings page', { restart: false });
-        send(200, { ok: true, path: configFile, revision: configRevision, config: { ...pickConfig(next) } });
+        send(200, { ok: true, path: configFile, revision: configRevision, config: configView(next) });
         // 先把回执发出去，再重挂监听：start() 会 closeAllConnections()，
         // 同步做会把正在回执的这条 POST 自己掐掉（远程页面看到的是「连接被重置」）。
         setImmediate(() => {
@@ -2574,7 +2707,30 @@ export function apply(ctx) {
       }
       const cookie = String(req.headers.cookie ?? '');
       if (/dsh-auth-/i.test(cookie)) return true;
-      return Boolean(cfg.accessCode) && cookie.includes(`${UNLOCK_COOKIE}=${cookieValue}`);
+      return Boolean(cfg.accessCode) && cookieNamed(cookie, UNLOCK_COOKIE) === cookieValue;
+    },
+    /**
+     * Strict authorization for the endpoints this plugin answers itself
+     * (`/__remote_access__/config`, `/notify`, `/cache`) and for WebSocket upgrades.
+     *
+     * `authorize()` trusts a cookie by its name, which is fine for pass-through traffic
+     * because the upstream validates it — but these endpoints never reach the upstream.
+     * Before this check existed, `Cookie: dsh-auth-x=1` read back the access code in
+     * clear text from any peer inside the allowed range. Accept a DSH cookie only after
+     * the upstream itself accepts it.
+     */
+    async authorizeStrict(req) {
+      const found = /(?:[?&])token=([^&]*)/.exec(String(req.url ?? ''));
+      if (found) {
+        try {
+          if (decodeURIComponent(found[1]) === ticket) return true;
+        } catch { /* 票的编码坏了，就当没票 */ }
+      }
+      const cookie = String(req.headers.cookie ?? '');
+      if (cfg.accessCode && cookieNamed(cookie, UNLOCK_COOKIE) === cookieValue) return true;
+      const dshCookie = dshAuthCookieOf(cookie);
+      if (!dshCookie) return false;
+      return verifyDshCookie(currentUp, dshCookie);
     },
     /** 给已授权但还没有 DSH cookie 的请求补票；force=true 时连「已有 DSH cookie」也照样补
      *  （只在自动修复那条路上用：cookie 失效时得靠票把 DSH 重新认下来） */
