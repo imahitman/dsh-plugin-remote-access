@@ -38,15 +38,37 @@ rather than by substring.
 
 ## Reinstall / upgrade
 
-```powershell
-# after editing this checkout
-# Settings → Plugins → dsh-plugin-remote-access → reinstall from this folder,
-# or: dsh plugin --profile desktop add C:\Workspace\deepseek-harness\third_party\dsh-plugin-remote-access
+The profile entry is a link, not a copy:
+
+```
+dsh-plugin-remote-access -> link:C:/Workspace/deepseek-harness/third_party/dsh-plugin-remote-access
 ```
 
-Host-half changes (`index.js`) need a DSH restart; `client.js` changes need a page
-refresh. Pulling upstream later: `git fetch origin && git rebase origin/main`,
-then re-run the security commits over the new base.
+So an edit here is the installed code. `index.js` (host half) is read when the plugin
+mounts, so restart DSH after changing it; `client.js` needs a page refresh only.
+
+If dshmarket offers `1.5.0` again, it is the upstream package, not this fork. Do not
+let it overwrite the link: remove the entry first, or reinstall from this folder and
+re-apply the commits.
+
+Pulling upstream later: `git fetch origin && git rebase origin/main`, then re-apply the
+security commit (the localization commit will conflict on any file upstream also
+translated).
+
+## Live verification (2026-10-31, this machine)
+
+```
+GET /__remote_access__/config
+  no cookie                              -> 401
+  Cookie: dsh-auth-forged=1              -> 401   (was 200 + access code)
+  Cookie: dsh-auth-nope=1                -> 401
+  Cookie: <real dsh-auth cookie>         -> 200, accessCode '', hasAccessCode true
+  Cookie: dsh-ra-ok=<unlock cookie>      -> 200, accessCode '', hasAccessCode true
+```
+
+`WebSocket` upgrade with a forged cookie now answers `401`; the same upgrade with the
+unlock cookie is forwarded and the upstream decides.
+
 
 ## Verification
 
@@ -66,6 +88,19 @@ Plus the live check: `GET /__remote_access__/config` with a forged
 `allowCidrs: ["100.64.0.0/10"]` (this machine) it does not apply, because IPv4
 matching uses exact integer arithmetic. A tailnet configured with an IPv6 range
 should not rely on this fork until that is rewritten.
+
+## Limits of the fix
+
+- The upstream probe treats any answer other than 401/403 as "cookie accepted". That
+  holds for this DSH (an unauthenticated request gets 401), but a deployment that
+  redirects unauthenticated requests to a login page would make the probe too lenient.
+- A verdict is cached for 30 seconds, so a cookie revoked upstream stays usable for
+  at most that long.
+- When the upstream is unreachable, a request that relies on the DSH cookie (rather
+  than the unlock cookie) gets 401 after the 5 s probe timeout.
+- If `rewriteHost` is false, the probe still rewrites Host, which can disagree with
+  how the proxy forwards that deployment's traffic.
+
 
 ## Upstream
 
