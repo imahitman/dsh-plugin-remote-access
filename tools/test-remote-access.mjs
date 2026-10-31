@@ -66,19 +66,29 @@ check(
   JSON.stringify(tlsAuto),
 );
 
-// 假上游：模拟 DSH 界面（把收到的 Host/Origin/token 回显出来）+ 一个 upgrade 端点
+// 假上游：模拟 DSH 界面（把收到的 Host/Origin/token 回显出来）+ 一个 upgrade 端点。
+// 鉴权要像真的：没有 cookie 的页面请求放行（代理自己那条链路），但任何 dsh-auth-* 名字
+// 只有当前那张（dsh-auth-fresh）才算数 —— 否则「只凭 cookie 名字」的伪造在测试里也能过。
 const upstream = http.createServer((req, res) => {
   const cookie = String(req.headers.cookie ?? '');
   const token = new URL(req.url, 'http://x').searchParams.get('token');
-  // 顺便模拟 DSH 的鉴权：cookie 失效且没票 → 401（那句英文）；带票 → 303 + 发一张新 cookie
-  if (cookie.includes('dsh-auth-stale') && !token) {
+  const hasFresh = /(?:^|;\s*)dsh-auth-fresh(?:=|;|$)/.test(cookie);
+  const hasStale = /(?:^|;\s*)dsh-auth-stale(?:=|;|$)/.test(cookie);
+  // 过期的 cookie：没票 → 401（那句英文）；带票 → 303 + 发一张新 cookie
+  if (hasStale && !hasFresh && !token) {
     res.writeHead(401, { 'content-type': 'text/plain; charset=utf-8' });
     res.end('dsh web authentication required; reopen the URL printed by dsh web.\n');
     return;
   }
-  if (cookie.includes('dsh-auth-stale') && token) {
+  if (hasStale && !hasFresh && token) {
     res.writeHead(303, { location: './', 'set-cookie': 'dsh-auth-fresh; Path=/; HttpOnly' });
     res.end();
+    return;
+  }
+  // 任何别的 dsh-auth-* 名字都当伪造：DSH 从不认它
+  if (/dsh-auth-/i.test(cookie) && !hasFresh) {
+    res.writeHead(401, { 'content-type': 'text/plain; charset=utf-8' });
+    res.end('dsh web authentication required; reopen the URL printed by dsh web.\n');
     return;
   }
   res.writeHead(200, { 'content-type': 'text/plain' });
@@ -342,9 +352,19 @@ check(
 );
 
 // ---- 场景 5d：浏览器那张 DSH cookie 失效时，代理自动带票重试一次（DSH 会 303 发新 cookie）----
-const healed = await call(port5, { headers: { cookie: 'dsh-auth-stale', accept: 'text/html' } });
+// 只凭 cookie 名字的请求不再补票：补票会注入本实例的票，等于把会话送给任何网段内的对端。
+const forgedRepair = await call(port5, { headers: { cookie: 'dsh-auth-stale', accept: 'text/html' } });
 check(
-  '失效的 DSH cookie：自动带票重试 → 303 + 新 cookie（不再是那句英文 401）',
+  '伪造 dsh-auth-*：不自动补票、不发新 cookie（只能落到解锁页）',
+  forgedRepair.status !== 303 &&
+    !String(forgedRepair.headers['set-cookie'] ?? '').includes('dsh-auth-fresh') &&
+    forgedRepair.body.includes('/__remote_access__/unlock'),
+  `HTTP ${forgedRepair.status} ${String(forgedRepair.headers['set-cookie'] ?? '').slice(0, 40)}`,
+);
+// 真失效的 cookie + 可离线核实的凭据（放行 cookie）→ 仍会自动重试一次
+const healed = await call(port5, { headers: { cookie: `dsh-auth-stale; ${cookie}`, accept: 'text/html' } });
+check(
+  '失效的 DSH cookie（带放行 cookie）：自动带票重试 → 303 + 新 cookie',
   healed.status === 303 && String(healed.headers['set-cookie'] ?? '').includes('dsh-auth-fresh'),
   `HTTP ${healed.status} ${String(healed.headers['set-cookie'] ?? '').slice(0, 40)}`,
 );
@@ -359,6 +379,41 @@ check(
   '有效 cookie 不会被塞票（塞了 DSH 每次都会 303）',
   noTicket.status === 200 && noTicket.body.includes('token=-'),
   noTicket.body,
+);
+
+// ---- 场景 5e：访问门的回归点 ----
+const dotCfg = await call(port5, { path: '/__remote_access__/./config', headers: { accept: 'application/json' } });
+check('路径规范化：/__remote_access__/./config 仍要过门（401）', dotCfg.status === 401, `HTTP ${dotCfg.status}`);
+const encCfg = await call(port5, { path: '/__remote_access__/%2e/config', headers: { accept: 'application/json' } });
+check('路径规范化：%2e 变体同样要过门（401）', encCfg.status === 401, `HTTP ${encCfg.status}`);
+const presence = await call(port5, { path: '/__remote_access__/./presence', headers: { accept: 'application/json' } });
+check('插件命名空间不再转发给上游（/presence 走代理 → 404）', presence.status === 404, `HTTP ${presence.status}`);
+const multi = await call(port5, {
+  path: '/__remote_access__/config',
+  headers: { cookie: 'dsh-auth-stale=1; dsh-auth-fresh=1', accept: 'application/json' },
+});
+let multiJson = null;
+try { multiJson = JSON.parse(multi.body); } catch { /* 非 JSON */ }
+check(
+  '多张 dsh-auth：整条 Cookie 头一起核对，旧的那张在前也能过',
+  multi.status === 200 && multiJson?.ok === true,
+  `HTTP ${multi.status}`,
+);
+const nearMiss = await call(port5, {
+  path: '/__remote_access__/config',
+  headers: { cookie: cookie.replace('dsh-ra-ok=', 'xdsh-ra-ok='), accept: 'application/json' },
+});
+check('放行 cookie 必须名字精确（xdsh-ra-ok=… 不算）', nearMiss.status === 401, `HTTP ${nearMiss.status}`);
+const forgedPost = await call(port5, {
+  method: 'POST',
+  path: '/__remote_access__/config',
+  headers: { cookie: 'dsh-auth-forged=1', accept: 'application/json', 'content-type': 'application/json' },
+  body: JSON.stringify({ patch: { maxConnections: 99 } }),
+});
+check(
+  '伪造 cookie 的 POST 不写配置',
+  forgedPost.status === 401 && currentConfig().maxConnections !== 99,
+  `HTTP ${forgedPost.status}`,
 );
 
 // ---- 场景 5b：配置端点（本机 webServer）——只读写本用户 JSON ----
@@ -419,6 +474,17 @@ const putCfg = await cfgCallReal('PUT', '{}');
 check('配置端点：只接受 GET/POST', putCfg.status === 405, `HTTP ${putCfg.status}`);
 const badTypeCfg = await cfgCallReal('POST', '{}', { 'content-type': 'text/plain' });
 check('配置端点：POST 要求 application/json', badTypeCfg.status === 415, `HTTP ${badTypeCfg.status}`);
+// 只写字段的契约：读改写客户端会回传空串，不能因此把密码清掉
+const blankCfg = await cfgCallReal('POST', JSON.stringify({ patch: { accessCode: '   ' } }));
+check(
+  '配置端点：空白 accessCode 视为「保持」，不会清掉密码',
+  blankCfg.status === 200 && currentConfig().accessCode === '864209',
+  JSON.stringify({ status: blankCfg.status, code: currentConfig().accessCode }),
+);
+const clearCfg = await cfgCallReal('POST', JSON.stringify({ patch: { clearAccessCode: true } }));
+check('配置端点：clearAccessCode 才是显式清除', clearCfg.status === 200 && currentConfig().accessCode === '', String(currentConfig().accessCode));
+const setCfg = await cfgCallReal('POST', JSON.stringify({ patch: { accessCode: 'Kx7pQ2' } }));
+check('配置端点：可以设置新密码', setCfg.status === 200 && currentConfig().accessCode === 'Kx7pQ2', String(currentConfig().accessCode));
 disposeCfg();
 
 // ---- 场景 5c：端口被占用 → 换空闲端口并写回本用户配置 ----

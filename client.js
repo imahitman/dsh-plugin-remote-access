@@ -55,7 +55,7 @@ window.__ModuleLoader__.load({
           { value: 'debug', label: 'Verbose' },
         ],
       },
-      { key: 'accessCode', type: 'password', section: 'Access control', label: 'Access password', placeholder: '4-12 letters or digits', hint: 'Set it and you no longer need to copy a token: open the bare address on your phone and enter it once; one wrong entry blocks that address' },
+      { key: 'accessCode', type: 'password', section: 'Access control', label: 'Access password', placeholder: '4-12 letters or digits', hint: 'Set it and you no longer need to copy a token: open the bare address on your phone and enter it once; one wrong entry blocks that address. The current code is never shown — leave this blank to keep it, or type a new one to replace it' },
       // 安卓外壳的状态栏通知：宿主只负责回答「有没有选择在等 / 电脑窗口可见吗」，
       // 弹不弹、弹什么由 App 自己决定（它才知道自己在不在前台）
       { key: 'notifyOnChoice', type: 'boolean', section: 'Phone notifications', label: 'Notify phone on questions', hint: 'When the model asks a question (ask_user_question) and nobody answers, have the app show a status bar notification' },

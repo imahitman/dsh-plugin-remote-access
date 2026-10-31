@@ -421,6 +421,23 @@ const CACHE_PATH = '/__remote_access__/cache';
  * 只读写 `$DSH_HOME/remote-access-config.json`，不碰 DSH 的 settings / profile。
  */
 const CONFIG_PATH = '/__remote_access__/config';
+/** 本插件自己的命名空间前缀：落在这里的请求绝不能转发给上游 */
+const PLUGIN_PREFIX = '/__remote_access__';
+
+/**
+ * Normalized request path, using the same rule as DSH's own router
+ * (`new URL(url, base).pathname`). The raw `req.url` is not enough: `./` and `%2e`
+ * segments are normalized upstream, so a raw string compare let
+ * `/__remote_access__/./config` slip past the gate and hit the upstream's
+ * registration of the same endpoint.
+ */
+function normalizedPathOf(url) {
+  try {
+    return new URL(String(url ?? '/'), 'http://x').pathname;
+  } catch {
+    return String(url ?? '/');
+  }
+}
 
 /** 极简解锁页：只在手机上调一次，够用就好，不依赖任何外部资源 */
 function unlockPageHtml(hint) {
@@ -1301,10 +1318,18 @@ function startProxy(addr, cfg, up, note, onListening, gate, choice, cacheStats, 
       res.end(JSON.stringify({ ok: false, error: 'unauthorized' }));
       return;
     }
+    // The gate can take up to 5 s (upstream probe). A phone that drops during that window
+    // has already emitted 'close', so a listener attached below would never fire and the
+    // timer plus the choice subscription would leak. Bail out first.
+    if (req.destroyed || res.destroyed) return;
     let answered = false;
+    // Declared before send(): send may run right away (wait=0) and must be able to stop
+    // the timer/subscription that a later branch installs.
+    let stop = () => {};
     const send = () => {
       if (answered) return;
       answered = true;
+      stop();
       try {
         if (res.destroyed || res.writableEnded) return;
         res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
@@ -1348,7 +1373,7 @@ function startProxy(addr, cfg, up, note, onListening, gate, choice, cacheStats, 
     }
     const timer = setTimeout(send, wait * 1000);
     timer.unref?.();
-    const stop = choice.subscribe(() => {
+    stop = choice.subscribe(() => {
       clearTimeout(timer);
       stop();
       send();
@@ -1390,23 +1415,26 @@ function startProxy(addr, cfg, up, note, onListening, gate, choice, cacheStats, 
     }
 
     // 待答选择端点：由我们自己回答（带了鉴权），不问上游 —— 上游不知道这个协议
-    if (choice && String(req.url).split('?')[0] === NOTIFY_PATH) {
+    const pathname = normalizedPathOf(req.url);
+    if (pathname === NOTIFY_PATH) {
+      if (!choice) {
+        deny(res, 404, '404 not found\n');
+        return;
+      }
       await handleNotify(req, res);
       return;
     }
 
     // 手机端缓存策略的自检：设置页「缓存」子菜单展开时才来读它
-    if (String(req.url).split('?')[0] === CACHE_PATH) {
+    if (pathname === CACHE_PATH) {
       await handleCache(req, res);
       return;
     }
 
     // This plugin's own config: the phone settings page reads and writes the per-user JSON
     // on the host. It must pass the strict gate — the response is what carries the listener
-    // settings, and the request can move the port or widen the allowed ranges. A path with
-    // no local handler is answered here rather than proxied, so it can never fall through
-    // to an unauthenticated upstream route.
-    if (String(req.url).split('?')[0] === CONFIG_PATH) {
+    // settings, and the request can move the port or widen the allowed ranges.
+    if (pathname === CONFIG_PATH) {
       if (!(await gate.authorizeStrict(req))) {
         res.writeHead(401, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
         res.end(JSON.stringify({ ok: false, error: 'unauthorized' }));
@@ -1420,8 +1448,17 @@ function startProxy(addr, cfg, up, note, onListening, gate, choice, cacheStats, 
       return;
     }
 
+    // Anything else under the plugin namespace is ours. Forwarding it would let the
+    // upstream's own registration of `/presence` (window visibility) be reached without
+    // the gate, and any future route would inherit the same hole. The unlock endpoint
+    // below is the one path that stays reachable before authorization.
+    if ((pathname === PLUGIN_PREFIX || pathname.startsWith(`${PLUGIN_PREFIX}/`)) && pathname !== UNLOCK_PATH) {
+      deny(res, 404, '404 not found\n');
+      return;
+    }
+
     // 解锁提交：一次不过就拉黑
-    if (req.method === 'POST' && String(req.url).startsWith(UNLOCK_PATH) && gate.accessCode) {
+    if (req.method === 'POST' && pathname === UNLOCK_PATH && gate.accessCode) {
       readSmallBody(req).then((body) => {
         const code = new URLSearchParams(body).get('code') ?? '';
         if (code === '') {
@@ -1485,8 +1522,11 @@ function startProxy(addr, cfg, up, note, onListening, gate, choice, cacheStats, 
       } catch { /* 已经断了 */ }
     };
 
-    // 只有幂等方法才敢「带票重放」（重放时请求体已经流走了）
-    const canRepair = authorized && /^(GET|HEAD)$/i.test(String(req.method));
+    // Only a credential that can be checked without the upstream may be repaired: the
+    // current ticket in the URL, or the unlock cookie. A `dsh-auth-*` name alone is not
+    // enough — the repair injects this instance's ticket, so trusting the name here let
+    // anyone mint a real session with `Cookie: dsh-auth-x=1`.
+    const canRepair = gate.authorizeForRepair(req) && /^(GET|HEAD)$/i.test(String(req.method));
     let repaired = false;
 
     // ---------------------------------------------------------------- 这一笔的流量账
@@ -1807,6 +1847,15 @@ function startProxy(addr, cfg, up, note, onListening, gate, choice, cacheStats, 
   });
 
   async function handleUpgrade(req, socket, head) {
+    // Attach this before the first await: a client that resets while the gate is probing
+    // the upstream emits 'error' on the raw socket, and an unhandled 'error' is an
+    // uncaughtException that takes the whole DSH host down. The 401/403 early returns
+    // need the listener too.
+    let upstream = null;
+    socket.on('error', () => {
+      try { upstream?.destroy(); } catch { /* 已经断了 */ }
+      try { socket.destroy(); } catch { /* 已经断了 */ }
+    });
     const peer = bareIp(socket.remoteAddress);
     if (!peerAllowed(peer, cfg) || gate.banned(peer)) {
       note('debug', `Rejected WebSocket from ${peer}`);
@@ -1818,6 +1867,13 @@ function startProxy(addr, cfg, up, note, onListening, gate, choice, cacheStats, 
       socket.destroy();
       return;
     }
+    // The plugin's own namespace never reaches the upstream over WS either.
+    if (normalizedPathOf(req.url).startsWith(`${PLUGIN_PREFIX}/`)) {
+      note('debug', `Rejected WebSocket to a plugin endpoint: ${peer}`);
+      try { socket.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n'); } catch { /* 已经断了 */ }
+      try { socket.destroy(); } catch { /* 已经断了 */ }
+      return;
+    }
     // The upgrade used to check the subnet only, so the HTTP gate did not apply to the
     // realtime channel at all. Same strict check as the plugin's own endpoints: the upstream
     // must accept the cookie, or the peer must hold the unlock cookie (or the current ticket).
@@ -1827,8 +1883,8 @@ function startProxy(addr, cfg, up, note, onListening, gate, choice, cacheStats, 
     } catch { /* 核对失败按未授权处理 */ }
     if (!authorized) {
       note('debug', `Rejected WebSocket from ${peer}: not authorized`);
-      try { socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n'); } catch { /* 已经断了 */ }
-      try { socket.destroy(); } catch { /* 已经断了 */ }
+      // end(), not write()+destroy(): the latter can drop the 401 before it flushes.
+      try { socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n'); } catch { /* 已经断了 */ }
       return;
     }
     // 0.2.1 起 Web 可能直接开 HTTPS；WebSocket 也必须跟着走 TLS，
@@ -1837,7 +1893,7 @@ function startProxy(addr, cfg, up, note, onListening, gate, choice, cacheStats, 
       up.protocol === 'https:'
         ? tls.connect({ host: up.host, port: up.port, ...tlsOptionsOf(up) }, cb)
         : net.connect(up.port, up.host, cb);
-    const upstream = connectUpstream(() => {
+    upstream = connectUpstream(() => {
       // 这个回调在握手完成后才跑，已经不在 handleUpgrade 的 try/catch 里了；
       // 写一个已经断掉的 socket 在 Node 24 上是同步抛 —— 一抛就是 uncaughtException 带走宿主。
       try {
@@ -1880,7 +1936,6 @@ function startProxy(addr, cfg, up, note, onListening, gate, choice, cacheStats, 
       note('debug', `WebSocket upstream failed: ${err?.message}`);
       socket.destroy();
     });
-    socket.on('error', () => upstream.destroy());
   }
 
   server.on('error', (err) => {
@@ -2083,18 +2138,36 @@ function upstreamClientOf(up) {
  * @returns whether the upstream accepted the cookie
  */
 const dshCookieVerdicts = new Map();
-function verifyDshCookie(up, cookie) {
+/** 同时在飞的上游核对上限：换 cookie 就能触发一次上游请求，不能无限开 */
+const PROBE_IN_FLIGHT_LIMIT = 16;
+let probesInFlight = 0;
+
+function verifyDshCookie(up, cookie, hostHeader) {
   if (!up || !cookie) return Promise.resolve(false);
-  const key = createHash('sha256').update(cookie).digest('hex');
+  // 键要带上游身份：换端口/换实例后，旧判定不能拿来用在新上游上
+  const key = createHash('sha256').update(`${up.protocol}//${up.host}:${up.port}\n${cookie}`).digest('hex');
   const hit = dshCookieVerdicts.get(key);
-  if (hit && hit.until > Date.now()) return Promise.resolve(hit.ok);
+  if (hit && hit.until > Date.now()) {
+    // 触碰一次，让 64 条上限淘汰最久未用的那条，而不是一次 clear 把邻居全清掉
+    dshCookieVerdicts.delete(key);
+    dshCookieVerdicts.set(key, hit);
+    return Promise.resolve(hit.ok);
+  }
+  if (probesInFlight >= PROBE_IN_FLIGHT_LIMIT) return Promise.resolve(false);
+  probesInFlight += 1;
   return new Promise((resolve) => {
     let settled = false;
-    const finish = (ok) => {
+    const finish = (ok, cacheable) => {
       if (settled) return;
       settled = true;
-      if (dshCookieVerdicts.size >= 64) dshCookieVerdicts.clear();
-      dshCookieVerdicts.set(key, { ok, until: Date.now() + 30_000 });
+      probesInFlight -= 1;
+      if (cacheable) {
+        if (dshCookieVerdicts.size >= 64) {
+          const oldest = dshCookieVerdicts.keys().next().value;
+          dshCookieVerdicts.delete(oldest);
+        }
+        dshCookieVerdicts.set(key, { ok, until: Date.now() + 30_000 });
+      }
       resolve(ok);
     };
     let req;
@@ -2104,21 +2177,24 @@ function verifyDshCookie(up, cookie) {
         port: up.port,
         method: 'GET',
         path: '/',
-        headers: { host: `${up.host}:${up.port}`, cookie, accept: 'text/html' },
+        headers: { host: hostHeader || `${up.host}:${up.port}`, cookie, accept: 'text/html' },
         timeout: 5000,
         ...tlsOptionsOf(up),
       }, (res) => {
-        const ok = res.statusCode !== 401 && res.statusCode !== 403;
+        const status = res.statusCode ?? 0;
+        // 只有 2xx/3xx 才算「上游认了」。404/5xx 是「现在不知道」，不能当放行。
+        const ok = status >= 200 && status < 400;
+        const definitive = ok || status === 401 || status === 403;
         res.resume();
-        res.on('end', () => finish(ok));
-        res.on('error', () => finish(false));
+        res.on('end', () => finish(ok, definitive));
+        res.on('error', () => finish(false, false));
       });
     } catch {
-      finish(false);
+      finish(false, false);
       return;
     }
-    req.on('timeout', () => { req.destroy(); finish(false); });
-    req.on('error', () => finish(false));
+    req.on('timeout', () => { req.destroy(); finish(false, false); });
+    req.on('error', () => finish(false, false));
     req.end();
   });
 }
@@ -2578,8 +2654,8 @@ export function apply(ctx) {
         send(400, { ok: false, error: 'body is not JSON' });
         return;
       }
-      const patch = parsed?.patch;
-      if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+      const rawPatch = parsed?.patch;
+      if (!rawPatch || typeof rawPatch !== 'object' || Array.isArray(rawPatch)) {
         send(400, { ok: false, error: 'expected {"patch": {…}}' });
         return;
       }
@@ -2592,6 +2668,19 @@ export function apply(ctx) {
           config: configView(cfg),
         });
         return;
+      }
+      // The access code is write-only, so a read-modify-write client that echoes the GET
+      // result back would send `accessCode: ''` and silently disable the gate. Blank means
+      // "keep"; clearing is an explicit `clearAccessCode: true`.
+      const patch = { ...rawPatch };
+      if (Object.prototype.hasOwnProperty.call(patch, 'accessCode')) {
+        const text = String(patch.accessCode ?? '').trim();
+        if (text === '') delete patch.accessCode;
+        else patch.accessCode = text;
+      }
+      if (Object.prototype.hasOwnProperty.call(patch, 'clearAccessCode')) {
+        if (patch.clearAccessCode === true) patch.accessCode = '';
+        delete patch.clearAccessCode;
       }
       try {
         const next = persistConfig({ ...pickConfig(cfg), ...patch }, 'Settings page', { restart: false });
@@ -2728,9 +2817,30 @@ export function apply(ctx) {
       }
       const cookie = String(req.headers.cookie ?? '');
       if (cfg.accessCode && cookieNamed(cookie, UNLOCK_COOKIE) === cookieValue) return true;
-      const dshCookie = dshAuthCookieOf(cookie);
-      if (!dshCookie) return false;
-      return verifyDshCookie(currentUp, dshCookie);
+      if (!dshAuthCookieOf(cookie)) return false;
+      // Replay the whole Cookie header, not one pair: after a DSH restart the browser
+      // holds the old `dsh-auth-…` (30 days) and the new one, and Chromium sends the
+      // older first. Sending only that pair made every strict endpoint answer 401 for
+      // a perfectly valid page. The upstream picks the cookie it knows.
+      const host = cfg.rewriteHost
+        ? `${currentUp?.host}:${currentUp?.port}`
+        : String(req.headers.host ?? `${currentUp?.host}:${currentUp?.port}`);
+      return verifyDshCookie(currentUp, cookie, host);
+    },
+    /**
+     * Authorization that needs no upstream round-trip: the current ticket, or our unlock
+     * cookie. The ticket auto-repair uses this and nothing else — repairing a request
+     * that only presented a `dsh-auth-*` name would hand any peer a real DSH session.
+     */
+    authorizeForRepair(req) {
+      const found = /(?:[?&])token=([^&]*)/.exec(String(req.url ?? ''));
+      if (found) {
+        try {
+          if (decodeURIComponent(found[1]) === ticket) return true;
+        } catch { /* 票的编码坏了，就当没票 */ }
+      }
+      const cookie = String(req.headers.cookie ?? '');
+      return Boolean(cfg.accessCode) && cookieNamed(cookie, UNLOCK_COOKIE) === cookieValue;
     },
     /** 给已授权但还没有 DSH cookie 的请求补票；force=true 时连「已有 DSH cookie」也照样补
      *  （只在自动修复那条路上用：cookie 失效时得靠票把 DSH 重新认下来） */
@@ -2860,6 +2970,9 @@ export function apply(ctx) {
 
   function start() {
     stopServers();
+    // A listener restart usually follows a config change (port, upstream): verdicts about
+    // the previous upstream must not authorize against the new one.
+    dshCookieVerdicts.clear();
     if (!cfg.enabled) {
       note('info', 'enabled=false, not starting');
       return;
