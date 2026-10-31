@@ -306,18 +306,18 @@ export function resolveUpstream(ctx, cfg, note) {
     const related = Object.keys(ctx ?? {})
       .filter((k) => /web|http|server|connect|browser|profile/i.test(k))
       .slice(0, 24);
-    note('debug', `ctx 上与 web/连接相关的键: ${related.length ? related.join(',') : '(无)'}`);
+    note('debug', `Keys on ctx related to web/connection: ${related.length ? related.join(',') : '(none)'}`);
   } catch (err) {
-    note('debug', `枚举 ctx 键失败: ${err?.message}`);
+    note('debug', `Failed to enumerate ctx keys: ${err?.message}`);
   }
 
   if (cfg.upstream && cfg.upstream !== 'auto') {
     const parsed = parseUpstream(cfg.upstream);
     if (parsed) {
-      note('info', `upstream: 使用显式配置 ${parsed.protocol}//${parsed.host}:${parsed.port}`);
+      note('info', `upstream: using explicit config ${parsed.protocol}//${parsed.host}:${parsed.port}`);
       return parsed;
     }
-    note('warn', `upstream: 配置无法解析 (${cfg.upstream})，回退到自动探测`);
+    note('warn', `upstream: config could not be parsed (${cfg.upstream}), falling back to auto-detect`);
   }
 
   for (const name of ['webStartup', 'webServer', 'webRuntime', 'webApp', 'web']) {
@@ -327,7 +327,7 @@ export function resolveUpstream(ctx, cfg, note) {
       try { svc = typeof ctx?.get === 'function' ? ctx.get(name) : undefined; } catch { /* 忽略 */ }
     }
     if (svc === undefined || svc === null) {
-      note('debug', `探测 ctx.${name}: 不存在`);
+      note('debug', `probe ctx.${name}: not present`);
       continue;
     }
     // 0.2.1：webServer.getOrigin() 直接给出「协议 + 真实监听端口」。
@@ -336,34 +336,34 @@ export function resolveUpstream(ctx, cfg, note) {
       const origin = typeof svc?.getOrigin === 'function' ? svc.getOrigin() : svc?.origin;
       const parsed = typeof origin === 'string' ? parseUpstream(origin) : null;
       if (parsed) {
-        note('debug', `探测 ctx.${name}.getOrigin(): ${origin}`);
+        note('debug', `probe ctx.${name}.getOrigin(): ${origin}`);
         return parsed;
       }
     } catch (err) {
-      note('debug', `探测 ctx.${name}.getOrigin() 失败: ${err?.message}`);
+      note('debug', `probe ctx.${name}.getOrigin() failed: ${err?.message}`);
     }
     const keys = (() => {
-      try { return Object.keys(svc).slice(0, 12).join(','); } catch { return '(无法枚举)'; }
+      try { return Object.keys(svc).slice(0, 12).join(','); } catch { return '(cannot enumerate)'; }
     })();
     const port = Number(svc?.port ?? svc?.address?.port ?? NaN);
     // webStartup 的 tls 是「配了证书」而不是监听结果；webServer 的 protocol 才是事实
     const secure =
       svc?.protocol === 'https:' ||
       (name === 'webStartup' && svc?.tls !== undefined && svc?.tls !== null);
-    note('debug', `探测 ctx.${name}: 存在，keys=[${keys}]，port=${Number.isFinite(port) ? port : '无'}，protocol=${secure ? 'https:' : 'http:'}`);
+    note('debug', `probe ctx.${name}: present, keys=[${keys}], port=${Number.isFinite(port) ? port : 'none'}, protocol=${secure ? 'https:' : 'http:'}`);
     if (Number.isInteger(port) && port > 0) return { protocol: secure ? 'https:' : 'http:', host: '127.0.0.1', port };
   }
 
   for (const key of ['DSH_WEB_PORT', 'DSH_PORT']) {
     const v = Number(process.env[key] ?? NaN);
-    note('debug', `探测 $${key}: ${process.env[key] ?? '(未设置)'}`);
+    note('debug', `probe $${key}: ${process.env[key] ?? '(not set)'}`);
     if (Number.isInteger(v) && v > 0) return { host: '127.0.0.1', port: v };
   }
 
   for (const [k, v] of Object.entries(process.env)) {
     if (!/^DSH_.*URL$/i.test(k) || typeof v !== 'string') continue;
     const parsed = parseUpstream(v);
-    note('debug', `探测 $${k}=${v}`);
+    note('debug', `probe $${k}=${v}`);
     if (parsed) return parsed;
   }
   return null;
@@ -392,10 +392,10 @@ const CONFIG_PATH = '/__remote_access__/config';
 /** 极简解锁页：只在手机上调一次，够用就好，不依赖任何外部资源 */
 function unlockPageHtml(hint) {
   return `<!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8">
+<html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
-<title>DSH 远程访问</title><style>
+<title>DSH Remote Access</title><style>
 :root{color-scheme:light dark;--bg:#f2f5fb;--card:#fff;--fg:#0f172a;--muted:#64748b;--line:#e2e8f0;--field:#f8fafc;
 --accent:#2563eb;--accent-fg:#fff;--err:#dc2626;--shadow:0 18px 48px rgba(15,23,42,.14)}
 @media (prefers-color-scheme:dark){:root{--bg:#0b0d12;--card:#141821;--fg:#e8eaed;--muted:#9aa4b2;--line:#242a36;
@@ -424,23 +424,24 @@ button[disabled]{opacity:.7;cursor:default}
 .err{margin:12px 0 0;min-height:1.2em;font-size:13px;color:var(--err)}
 .foot{margin:14px 0 0;font-size:12px;line-height:1.6;color:var(--muted);text-align:center}
 </style></head><body><main>
-<div class="brand"><span class="mark">DSH</span><b>远程访问</b></div>
+<div class="brand"><span class="mark">DSH</span><b>Remote Access</b></div>
 <div class="card">
-<h1>输入访问密码</h1>
-<p class="sub">这台设备需要解锁一次，之后 30 天内免密。</p>
+<h1>Enter access code</h1>
+<p class="sub">This device has to unlock once. It then stays unlocked for 30 days.</p>
 <form method="post" action="${UNLOCK_PATH}" autocomplete="off">
-<label for="code">访问密码</label>
+<label for="code">Access code</label>
 <input id="code" name="code" type="password" inputmode="text" maxlength="12" autofocus required
  autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="go">
-<button type="submit" id="go">进入</button>
+<button type="submit" id="go">Unlock</button>
 </form>
 <div class="err">${hint}</div>
 </div>
-<div class="foot">密码在电脑上「设置 → 远程访问 → 访问密码」里；输错一次这台设备会被临时挡住</div>
+<div class="foot">The code is on the computer under Settings → Remote Access → Access code. One wrong entry temporarily blocks this device.</div>
 <script>var f=document.querySelector('form');f.addEventListener('submit',function(){var b=document.getElementById('go');
-b.disabled=true;b.textContent='验证中…';});document.getElementById('code').focus();</script>
+b.disabled=true;b.textContent='Verifying…';});document.getElementById('code').focus();</script>
 </main></body></html>`;
 }
+
 
 /**
  * 「这次访问没有可用凭据」时的页面：替换 DSH 自己那句
@@ -457,15 +458,15 @@ b.disabled=true;b.textContent='验证中…';});document.getElementById('code').
  */
 function noCredentialPageHtml({ hadToken, hasAccessCode, statusPath }) {
   const reason = hadToken
-    ? '这次带的 <code>?token=…</code> 已经作废了 —— 每次启动 DSH 都会换一张新票，旧网址、别的账户留下的网址都不能再用。'
-    : '这次访问没有带凭据（没有 <code>?token=…</code>，浏览器里也没有 DSH 的登录 cookie）。';
+    ? 'The <code>?token=…</code> in this link has expired — every DSH start issues a new ticket, so old links, and links left behind by another account, no longer work.'
+    : 'This visit carried no credential: no <code>?token=…</code> in the URL, and no DSH login cookie in this browser.';
   const how = hasAccessCode
-    ? '本实例设了「访问密码」：稍后重试一次会看到输入密码的页面。'
-    : '去本机 DSH 的「设置 → 远程访问」里复制**当前**那条「远程访问网址」（带票），或在那里设一个「访问密码」，之后就能直接打开裸地址输密码。';
+    ? 'This instance has an access code set. Retry in a moment and you will get the code entry page.'
+    : 'On the computer running DSH, open Settings → Remote Access and copy the current Remote Access URL (the one carrying the ticket), or set an access code there — then you can open the bare address and type the code.';
   return `<!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8">
+<html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>远程访问 · 需要重新取票</title><style>
+<title>Remote Access · New ticket required</title><style>
 :root{color-scheme:light dark}
 body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0f1115;color:#e8eaed;
 font:15px/1.65 system-ui,-apple-system,"Segoe UI",sans-serif}
@@ -478,18 +479,19 @@ li{margin:0 0 6px}
 .hint{margin-top:14px;font-size:12.5px;opacity:.65;word-break:break-all}
 a{color:#60a5fa}
 </style></head><body><main>
-<h1>这次没能通过校验</h1>
+<h1>This visit could not be verified</h1>
 <p>${reason}</p>
-<p>接下来这样做：</p>
+<p>What to do next:</p>
 <ol>
   <li>${how}</li>
-  <li>旧标签页里的网址别再用；用刚复制的那条打开。</li>
+  <li>Do not reuse URLs from older tabs; open the one you just copied.</li>
 </ol>
-<p class="hint">状态文件（本机）：<code>${statusPath || '&lt;DSH_HOME&gt;/remote-access-url.txt'}</code><br>
-本页由 dsh-plugin-remote-access 生成，只在这里解释原因，不放行任何请求。</p>
-<p><a href="/">重试一次</a></p>
+<p class="hint">Status file (this machine): <code>${statusPath || '&lt;DSH_HOME&gt;/remote-access-url.txt'}</code><br>
+This page is generated by dsh-plugin-remote-access. It only explains what happened; it does not authorize any request.</p>
+<p><a href="/">Try again</a></p>
 </main></body></html>`;
 }
+
 
 /** 读一个小请求体（解锁表单，限 2KB） */
 function readSmallBody(req, limit = 2048) {
@@ -659,25 +661,25 @@ export function cacheOverridePlan(url, headers, ttlSeconds) {
  */
 export function cacheSkipReason({ url, status, method, headers, cfg, range }) {
   if (range !== undefined && range !== null) {
-    return `带 Range 的分段请求（${String(range).slice(0, 24)}；浏览器不缓存 206）`;
+    return `Ranged request (${String(range).slice(0, 24)}; browsers do not cache 206)`;
   }
-  if (!cfg || cfg.cacheEnabled === false) return '缓存总开关关着';
-  if (String(method ?? 'GET').toUpperCase() !== 'GET') return `${String(method ?? '').toUpperCase()} 请求`;
+  if (!cfg || cfg.cacheEnabled === false) return 'Cache master switch is off';
+  if (String(method ?? 'GET').toUpperCase() !== 'GET') return `${String(method ?? '').toUpperCase()} request`;
   if (Number(status) !== 200) return `HTTP ${status}`;
   const h = headers ?? {};
-  if (h['set-cookie'] !== undefined) return '带 Set-Cookie';
+  if (h['set-cookie'] !== undefined) return 'Carries Set-Cookie';
   const cc = String(h['cache-control'] ?? '').toLowerCase();
-  if (cc.includes('no-store')) return '上游写了 no-store';
-  if (cc.includes('no-cache')) return '上游写了 no-cache';
-  if (cc.includes('max-age')) return '上游已有新鲜期（原样透传）';
+  if (cc.includes('no-store')) return 'Upstream sent no-store';
+  if (cc.includes('no-cache')) return 'Upstream sent no-cache';
+  if (cc.includes('max-age')) return 'Upstream already set freshness (passed through)';
   const rev = contentRevOf(url);
   const kind = staticKindOf(h['content-type']);
   const len = Number(h['content-length']);
   const size = Number.isFinite(len) && len >= 0 ? len : NaN;
-  if (!kind && !rev) return `类型不在白名单（${String(h['content-type'] ?? '无 content-type').split(';')[0]}）`;
-  if (kind === 'json' && !rev) return 'JSON 且非内容寻址';
-  if (kind === 'binary' && !rev && !(size >= CACHE_BINARY_MIN_BYTES)) return '小块未知二进制';
-  return '其它';
+  if (!kind && !rev) return `Type not on the allowlist (${String(h['content-type'] ?? 'no content-type').split(';')[0]})`;
+  if (kind === 'json' && !rev) return 'JSON, not content-addressed';
+  if (kind === 'binary' && !rev && !(size >= CACHE_BINARY_MIN_BYTES)) return 'Small unknown binary';
+  return 'Other';
 }
 
 /**
@@ -839,30 +841,30 @@ export function describeAgentError(error) {
   const hay = `${code} ${name} ${message}`.toUpperCase();
   const has = (...needles) => needles.some((needle) => hay.includes(needle));
   if (has('MALFORMED_RESPONSE', 'INVALID_JSON', 'JSONDECODE', 'UNEXPECTED_TOKEN', 'PARSE')) {
-    return { reason: '模型输出格式错', detail: notifyText(message || '模型返回的内容不是合法 JSON / 结构不符', 160) };
+    return { reason: 'Bad model output format', detail: notifyText(message || 'The model returned invalid JSON / an unexpected structure', 160) };
   }
   if (has('ACCOUNT_QUOTA', 'QUOTA', 'INSUFFICIENT', 'BALANCE', '402')) {
-    return { reason: '余额 / 额度不足', detail: notifyText(message || '账号余额或额度不够了，去账户页充值或换成别的模型', 160) };
+    return { reason: 'Insufficient balance / quota', detail: notifyText(message || 'Your account balance or quota is used up; top up on the account page or switch to another model', 160) };
   }
   if (has('ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'ENOTFOUND', 'EAI_AGAIN', 'EPIPE', 'FETCH FAILED', 'SOCKET HANG UP', 'UND_ERR', 'NETWORK')) {
-    return { reason: '网络连不上', detail: notifyText(message || '连不上模型服务：检查网络 / 代理 / 本机网关', 160) };
+    return { reason: 'Network unreachable', detail: notifyText(message || 'Cannot reach the model service: check the network / proxy / local gateway', 160) };
   }
   if (has('RATE_LIMIT', 'TOO MANY REQUESTS', '429')) {
-    return { reason: '被限流', detail: notifyText(message || '请求太频繁被限流，稍后会自动重试', 160) };
+    return { reason: 'Rate limited', detail: notifyText(message || 'Too many requests, so it was rate limited; it will retry automatically later', 160) };
   }
   if (has('AUTH', 'INVALID_CREDENTIAL', 'UNAUTHORIZED', 'SESSION_EXPIRED', '401', '403')) {
-    return { reason: '凭据失效', detail: notifyText(message || '登录凭据无效或已过期：重新登录 / 换 API Key', 160) };
+    return { reason: 'Credentials expired', detail: notifyText(message || 'Login credentials are invalid or expired: sign in again / switch API key', 160) };
   }
   if (has('CONTEXT_WINDOW_EXCEEDED', 'TOO MANY TOKENS', 'CONTEXT')) {
-    return { reason: '上下文超长', detail: notifyText(message || '这轮上下文超出模型窗口：压缩会话或新开会话', 160) };
+    return { reason: 'Context too long', detail: notifyText(message || 'This turn exceeded the model context window: compact the session or start a new one', 160) };
   }
   if (has('EMPTY_RESPONSE')) {
-    return { reason: '模型返回空回复', detail: notifyText(message || '模型这次什么都没返回，重试一次通常就好', 160) };
+    return { reason: 'Empty model response', detail: notifyText(message || 'The model returned nothing this time; a retry usually fixes it', 160) };
   }
   if (has('SERVER', 'BAD GATEWAY', '502', '503', '504')) {
-    return { reason: '模型服务端错误', detail: notifyText(message || '上层服务 5xx：稍后重试', 160) };
+    return { reason: 'Model server error', detail: notifyText(message || 'Upstream service returned 5xx: retry later', 160) };
   }
-  return { reason: '出错', detail: notifyText(message || '这一轮异常结束（细节见电脑上的 DSH 日志）', 160) };
+  return { reason: 'Error', detail: notifyText(message || 'This turn ended with an error (see the DSH logs on the desktop for details)', 160) };
 }
 
 /**
@@ -1299,9 +1301,9 @@ function startProxy(addr, cfg, up, note, onListening, gate, choice, cacheStats, 
           const okFinish = seen.notifications && (seen.importanceFinish ?? 0) >= 4;
           note(
             'info',
-            `外壳自报：App ${seen.app}，通知${seen.notifications ? '已开' : '未开'}，` +
-              `「模型提问」通道重要性=${seen.importance}${ok ? '' : '（这个状态下横幅弹不出来：见 README 的厂商那一节）'}` +
-              `，「任务结束」通道重要性=${seen.importanceFinish ?? 0}${okFinish ? '' : '（同上）'}`,
+            `Shell reports: app ${seen.app}, notifications ${seen.notifications ? 'on' : 'off'}, ` +
+              `question channel importance=${seen.importance}${ok ? '' : ' (no banner in this state: see the vendor section in the README)'}` +
+              `, task-finish channel importance=${seen.importanceFinish ?? 0}${okFinish ? '' : ' (same as above)'}`,
           );
         }
       }
@@ -1332,7 +1334,7 @@ function startProxy(addr, cfg, up, note, onListening, gate, choice, cacheStats, 
     try {
       handleRequest(req, res);
     } catch (err) {
-      note('error', `处理请求时抛出异常（已兜住，宿主不受影响）: ${err?.stack ?? err}`);
+      note('error', `Exception while handling a request (caught; host is unaffected): ${err?.stack ?? err}`);
       try {
         if (!res.headersSent) res.writeHead(500, { 'content-type': 'text/plain; charset=utf-8' });
         res.end('500 internal proxy error\n');
@@ -1343,7 +1345,7 @@ function startProxy(addr, cfg, up, note, onListening, gate, choice, cacheStats, 
   function handleRequest(req, res) {
     const peer = bareIp(req.socket.remoteAddress);
     if (!peerAllowed(peer, cfg) || gate.banned(peer)) {
-      note('debug', `拒绝 ${peer} → 403（不在允许网段、命中黑名单，或在拉黑名单里）`);
+      note('debug', `Rejected ${peer} → 403 (outside the allowed subnets, on the deny list, or banned)`);
       deny(res, 403, '403 forbidden: peer not allowed\n');
       return;
     }
@@ -1378,11 +1380,11 @@ function startProxy(addr, cfg, up, note, onListening, gate, choice, cacheStats, 
         const code = new URLSearchParams(body).get('code') ?? '';
         if (code === '') {
           res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-          res.end(unlockPageHtml('密码不能为空'));
+          res.end(unlockPageHtml('Password cannot be empty'));
           return;
         }
         if (code === gate.accessCode) {
-          note('info', `${peer} 解锁成功`);
+          note('info', `${peer} unlocked`);
           res.writeHead(303, {
             location: '/',
             'set-cookie': `${UNLOCK_COOKIE}=${gate.cookieValue}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${30 * 24 * 3600}`,
@@ -1424,7 +1426,7 @@ function startProxy(addr, cfg, up, note, onListening, gate, choice, cacheStats, 
     };
 
     const failUpstream = (err) => {
-      note('debug', `上游请求失败: ${err?.message}`);
+      note('debug', `Upstream request failed: ${err?.message}`);
       // 响应头已经发出去时 writeHead 会抛错（以前被吞掉），而 res 既不 end 也不 destroy，
       // 手机端就一直挂着等 —— 这里明确收尾：要么回 502，要么把这条残缺响应掐掉让浏览器自己重试。
       if (res.headersSent) {
@@ -1477,11 +1479,11 @@ function startProxy(addr, cfg, up, note, onListening, gate, choice, cacheStats, 
        */
       const dropUpstream = (why, scope = 'downstream') => {
         // 两种来路要分得清：下游没了（手机切后台/关标签）是常态；缓存判定完成（回 304）是我们主动不要这份正文
-        note('debug', `${scope === 'cache' ? '缓存判定完成' : '下游已断开'}，丢弃这次上游响应（${why}）`);
+        note('debug', `${scope === 'cache' ? 'cache decision made' : 'downstream disconnected'}, discarding this upstream response (${why})`);
         try { upRes.destroy(); } catch { /* 已经断了 */ }
       };
       if (res.destroyed || res.writableEnded) {
-        dropUpstream('res 已销毁');
+        dropUpstream('res already destroyed');
         return;
       }
 
@@ -1490,7 +1492,7 @@ function startProxy(addr, cfg, up, note, onListening, gate, choice, cacheStats, 
       if (upRes.statusCode === 401 && canRepair && !repaired) {
         repaired = true;
         upRes.resume(); // 丢掉这次的 401 响应
-        note('info', `${peer} 的 DSH cookie 已失效 → 带本实例当前的票自动重试一次`);
+        note('info', `${peer}: DSH cookie is no longer valid → retrying once automatically with this instance's current ticket`);
         const retry = upstreamClientOf(up).request(
           { ...options, path: gate.withTicket(req.url, req.headers.cookie, true), ...tlsOptionsOf(up) },
           onUpstream,
@@ -1527,7 +1529,7 @@ function startProxy(addr, cfg, up, note, onListening, gate, choice, cacheStats, 
           headers = { ...upRes.headers };
           delete headers['content-range'];
           if (!headers['content-length']) headers['content-length'] = covered[2];
-          note('debug', `整段 Range 当整份处理（${covered[2]} 字节）: ${String(req.url).slice(0, 100)}`);
+          note('debug', `Whole Range treated as the whole file (${covered[2]} bytes): ${String(req.url).slice(0, 100)}`);
         }
       }
       const statusOf = () => statusOverride || upRes.statusCode || 502;
@@ -1537,7 +1539,7 @@ function startProxy(addr, cfg, up, note, onListening, gate, choice, cacheStats, 
         try {
           res.writeHead(statusOf(), extraHeaders);
         } catch (err) {
-          dropUpstream(`写响应头失败: ${err?.message}`);
+          dropUpstream(`Failed to write response headers: ${err?.message}`);
           return;
         }
         // 用 pipeline 而不是 pipe：上游半路断掉时它会**同时收掉下游**。
@@ -1548,7 +1550,7 @@ function startProxy(addr, cfg, up, note, onListening, gate, choice, cacheStats, 
           pipeline(upRes, res, (err) => {
             finishTraffic(cached);
             if (!err) return;
-            note('debug', `转发中断（下游一起收掉，别让手机挂着）: ${err?.message}`);
+            note('debug', `Forwarding aborted (closing downstream too so the phone is not left hanging): ${err?.message}`);
           });
           // 记账监听挂在 pipe 之后：先挂 data 会让流提前进入 flowing 模式，首块有丢的风险
           upRes.on('data', (chunk) => { bytesOut += chunk?.length ?? 0; });
@@ -1556,7 +1558,7 @@ function startProxy(addr, cfg, up, note, onListening, gate, choice, cacheStats, 
           upRes.on('close', () => finishTraffic(cached));
         } catch (err) {
           finishTraffic(cached);
-          dropUpstream(`无法建立转发: ${err?.message}`);
+          dropUpstream(`Cannot set up forwarding: ${err?.message}`);
         }
       };
 
@@ -1584,7 +1586,7 @@ function startProxy(addr, cfg, up, note, onListening, gate, choice, cacheStats, 
           // 小资源：缓冲整份算精确校验器（顺手就能把条件请求答掉）
           const whole = await readWhole(upRes, CACHE_INLINE_MAX_BYTES);
           if (res.destroyed || res.writableEnded) {
-            dropUpstream('res 已销毁（缓冲小资源时）');
+            dropUpstream('res already destroyed (while buffering a small asset)');
             return;
           }
           if (whole.ok) {
@@ -1605,18 +1607,18 @@ function startProxy(addr, cfg, up, note, onListening, gate, choice, cacheStats, 
               bytesOut += whole.body.length;
               finishTraffic(true);
             } catch (err) {
-              note('debug', `回缓冲的小资源失败: ${err?.message}`);
+              note('debug', `Failed to return the buffered small asset: ${err?.message}`);
               finishTraffic(true);
             }
             return;
           }
           // 上游比声明的还长 / 中途断了：已读到的那段照发，剩下的继续转发（不猜校验器）
-          note('debug', '小资源超过缓冲上限，改回普通转发');
+          note('debug', 'Small asset exceeded the buffer limit; falling back to plain forwarding');
           try {
             res.writeHead(statusOf(), { ...headers, 'cache-control': ttlHeaderOf(plan) });
             if (whole.part.length) { res.write(whole.part); bytesOut += whole.part.length; }
           } catch (err) {
-            dropUpstream(`写响应头失败: ${err?.message}`);
+            dropUpstream(`Failed to write response headers: ${err?.message}`);
             finishTraffic(true);
             return;
           }
@@ -1626,7 +1628,7 @@ function startProxy(addr, cfg, up, note, onListening, gate, choice, cacheStats, 
             upRes.on('end', () => finishTraffic(true));
             upRes.on('close', () => finishTraffic(true));
           } catch (err) {
-            dropUpstream(`无法建立转发: ${err?.message}`);
+            dropUpstream(`Cannot set up forwarding: ${err?.message}`);
             finishTraffic(true);
           }
           return;
@@ -1642,7 +1644,7 @@ function startProxy(addr, cfg, up, note, onListening, gate, choice, cacheStats, 
             && probe.head.length < CACHE_PROBE_BYTES
             && (probe.complete === true || (Number.isFinite(probe.len) && probe.len < CACHE_BINARY_MIN_BYTES));
           if (overrideTooSmall) {
-            note('debug', `no-store 的小响应不缓存（${probe.len} 字节）: ${String(req.url).slice(0, 90)}`);
+            note('debug', `Not caching the small no-store response (${probe.len} bytes): ${String(req.url).slice(0, 90)}`);
           } else if (probe && probe.ok) {
             const etag = fingerprintEtagOf(probe);
             if (cacheStats) {
@@ -1652,8 +1654,8 @@ function startProxy(addr, cfg, up, note, onListening, gate, choice, cacheStats, 
             noteCacheDecision(cacheStats, req.url, plan.mode === 'override' ? 'override' : 'fingerprint');
             if (etagTokensOf(req.headers['if-none-match']).includes(etag.replace(/^W\//i, ''))) {
               if (cacheStats) cacheStats.notModified += 1;
-              note('debug', `手机端缓存仍然有效 → 304（零字节）: ${String(req.url).slice(0, 120)}`);
-              dropUpstream('已判定 304，这份正文不用了', 'cache');
+              note('debug', `Phone cache still valid → 304 (zero bytes): ${String(req.url).slice(0, 120)}`);
+              dropUpstream('304 already decided; this body is not needed', 'cache');
               sendNotModified(res, plan, etag);
               finishTraffic(true);
               return;
@@ -1681,7 +1683,7 @@ function startProxy(addr, cfg, up, note, onListening, gate, choice, cacheStats, 
         }
       } catch (err) {
         // 缓存这条路怎么错都不该影响转发：退回上游原样
-        note('warn', `加缓存头失败（照常转发）: ${err?.message}`);
+        note('warn', `Failed to add cache headers (forwarding as usual): ${err?.message}`);
         headers = upRes.headers;
       }
 
@@ -1706,7 +1708,7 @@ function startProxy(addr, cfg, up, note, onListening, gate, choice, cacheStats, 
 
     const onUpstream = (upRes) => {
       handleUpstream(upRes).catch((err) => {
-        note('error', `处理上游响应时抛出异常（已兜住）: ${err?.stack ?? err}`);
+        note('error', `Exception while handling the upstream response (caught): ${err?.stack ?? err}`);
         finishTraffic(false);
         try { upRes.destroy(); } catch { /* 已经断了 */ }
         if (!res.headersSent) {
@@ -1720,7 +1722,7 @@ function startProxy(addr, cfg, up, note, onListening, gate, choice, cacheStats, 
     const upReq = upstreamClientOf(up).request({ ...options, ...tlsOptionsOf(up) }, onUpstream);
     upReq.on('timeout', () => {
       // 打真实来源：options.timeout 是本次请求真正生效的那个值（以后不会再有「0ms 却超时」的鬼话）
-      note('debug', `等上游响应头超时（${options.timeout || 'agent 默认'}ms）`);
+      note('debug', `Timed out waiting for upstream response headers (${options.timeout || 'agent default'}ms)`);
       upReq.destroy(new Error('upstream timeout'));
     });
     upReq.on('error', (err) => { finishTraffic(false); failUpstream(err); });
@@ -1733,7 +1735,7 @@ function startProxy(addr, cfg, up, note, onListening, gate, choice, cacheStats, 
 
   server.on('connection', (socket) => {
     if (cfg.maxConnections > 0 && active >= cfg.maxConnections) {
-      note('debug', `连接数超过上限 ${cfg.maxConnections}，丢弃新连接`);
+      note('debug', `Connection count over the limit of ${cfg.maxConnections}; dropping the new connection`);
       socket.destroy();
       return;
     }
@@ -1748,7 +1750,7 @@ function startProxy(addr, cfg, up, note, onListening, gate, choice, cacheStats, 
     try {
       handleUpgrade(req, socket, head);
     } catch (err) {
-      note('error', `处理 WebSocket 升级时抛出异常（已兜住）: ${err?.stack ?? err}`);
+      note('error', `Exception while handling the WebSocket upgrade (caught): ${err?.stack ?? err}`);
       try { socket.destroy(); } catch { /* 已经断了 */ }
     }
   });
@@ -1756,12 +1758,12 @@ function startProxy(addr, cfg, up, note, onListening, gate, choice, cacheStats, 
   function handleUpgrade(req, socket, head) {
     const peer = bareIp(socket.remoteAddress);
     if (!peerAllowed(peer, cfg) || gate.banned(peer)) {
-      note('debug', `拒绝 ${peer} 的 WebSocket`);
+      note('debug', `Rejected WebSocket from ${peer}`);
       socket.destroy();
       return;
     }
     if (!cfg.allowWebSocket) {
-      note('debug', 'allowWebSocket=false，拒绝 WebSocket 升级');
+      note('debug', 'allowWebSocket=false, rejecting WebSocket upgrade');
       socket.destroy();
       return;
     }
@@ -1787,7 +1789,7 @@ function startProxy(addr, cfg, up, note, onListening, gate, choice, cacheStats, 
         socket.pipe(upstream);
         upstream.pipe(socket);
       } catch (err) {
-        note('error', `WebSocket 上游握手时抛出异常（已兜住）: ${err?.stack ?? err}`);
+        note('error', `Exception during the WebSocket upstream handshake (caught): ${err?.stack ?? err}`);
         try { upstream.destroy(); } catch { /* 已经断了 */ }
         try { socket.destroy(); } catch { /* 已经断了 */ }
         return;
@@ -1811,7 +1813,7 @@ function startProxy(addr, cfg, up, note, onListening, gate, choice, cacheStats, 
       }
     });
     upstream.on('error', (err) => {
-      note('debug', `WebSocket 上游失败: ${err?.message}`);
+      note('debug', `WebSocket upstream failed: ${err?.message}`);
       socket.destroy();
     });
     socket.on('error', () => upstream.destroy());
@@ -1824,12 +1826,12 @@ function startProxy(addr, cfg, up, note, onListening, gate, choice, cacheStats, 
         return;
       } catch { /* 退回到下面这条唯一的日志 */ }
     }
-    note('error', `监听 ${addr} 失败: ${err?.message}`);
+    note('error', `Failed to listen on ${addr}: ${err?.message}`);
   });
   server.listen({ host: addr, port: opts.port ?? cfg.port }, () => {
     const actual = server.address();
     const port = actual && typeof actual === 'object' ? actual.port : cfg.port;
-    note('info', `已在 ${addr}:${port} 监听`);
+    note('info', `Listening on ${addr}:${port}`);
     onListening(addr, port);
   });
   return server;
@@ -1848,14 +1850,14 @@ function startProxy(addr, cfg, up, note, onListening, gate, choice, cacheStats, 
 function respondUnauthorizedNavigation(res, req, gate, peer, note) {
   const hadToken = /(?:[?&])token=/.test(String(req.url ?? ''));
   if (gate.accessCode) {
-    note('info', `${peer} 的凭据已被 DSH 拒绝 → 回到解锁页重新输密码`);
+    note('info', `DSH rejected the credentials for ${peer} → back to the unlock page to re-enter the password`);
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
-    res.end(unlockPageHtml('上次的登录凭据已失效，请重新输入访问密码'));
+    res.end(unlockPageHtml('The previous login credentials have expired; please re-enter the access password'));
     return;
   }
   note(
     'info',
-    `${peer} 没有可用凭据（${hadToken ? '带的是已作废的票' : '完全没带票'}）→ 回了中文说明页（不再暴露 DSH 那句英文）`,
+    `${peer} has no usable credentials (${hadToken ? 'carried an expired ticket' : 'no ticket at all'}) → served the explanation page (no longer exposing that English message from DSH)`,
   );
   res.writeHead(401, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
   res.end(
@@ -1890,7 +1892,7 @@ function mintTicket(ctx, up, note) {
   const conn = connectionOf(ctx);
   const fn = conn?.authenticatedUrl;
   if (typeof fn !== 'function') {
-    note('warn', '拿不到 connection.authenticatedUrl（铸不出带票网址，也没法给解锁后的请求补票）');
+    note('warn', 'Cannot get connection.authenticatedUrl (cannot mint ticketed URLs or re-ticket requests after unlock)');
     return null;
   }
   try {
@@ -1898,10 +1900,10 @@ function mintTicket(ctx, up, note) {
     if (typeof tokenized === 'string') {
       const m = /[?&]token=([^&\s]+)/.exec(tokenized);
       if (m) return decodeURIComponent(m[1]);
-      note('warn', 'authenticatedUrl 未带 token 参数');
+      note('warn', 'authenticatedUrl did not include a token parameter');
     }
   } catch (err) {
-    note('warn', `authenticatedUrl 调用失败: ${err?.message}`);
+    note('warn', `authenticatedUrl call failed: ${err?.message}`);
   }
   return null;
 }
@@ -1964,10 +1966,10 @@ export function readLocalConfigFile(file = localConfigPath()) {
   try {
     parsed = JSON.parse(text);
   } catch (err) {
-    return { ok: false, reason: `不是合法 JSON：${err?.message ?? err}` };
+    return { ok: false, reason: `Not valid JSON: ${err?.message ?? err}` };
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    return { ok: false, reason: '顶层不是对象' };
+    return { ok: false, reason: 'Top level is not an object' };
   }
   const wrapped = parsed.config && typeof parsed.config === 'object' && !Array.isArray(parsed.config);
   return { ok: true, config: pickLocalConfig(wrapped ? parsed.config : parsed) };
@@ -1978,8 +1980,8 @@ export function writeLocalConfigFile(file, config) {
   const payload = {
     version: 1,
     note:
-      '本文件是当前 Windows 用户自己的远程访问配置（唯一配置源）。' +
-      '插件不读也不写 profile 的 cordis.patch.yml；改完保存即热重载，删掉它 = 下次启动按默认值重建。',
+      'This file is the remote access config of the current Windows user (the only config source).' +
+      'The plugin neither reads nor writes cordis.patch.yml in the profile; saving changes hot-reloads, and deleting the file rebuilds it from defaults on the next start.',
     updatedAt: new Date().toISOString(),
     config: pickLocalConfig(config),
   };
@@ -2025,12 +2027,12 @@ function probeOnce(up) {
 async function verifyUpstream(up, note, attempts = 8, intervalMs = 2000) {
   for (let i = 1; i <= attempts; i += 1) {
     if (await probeOnce(up)) {
-      note('info', `上游自检通过: ${up.host}:${up.port}（第 ${i} 次尝试；401 是正常的"没票"）`);
+      note('info', `Upstream self-check passed: ${up.host}:${up.port} (attempt ${i}; a 401 is normal "no ticket")`);
       return true;
     }
     await new Promise((r) => setTimeout(r, intervalMs));
   }
-  note('error', `上游自检一直失败: ${up.host}:${up.port} 连不上——请把 upstream 改成 DSH 界面实际端口，或设为 auto`);
+  note('error', `Upstream self-check keeps failing: cannot reach ${up.host}:${up.port} — set upstream to the port the DSH UI actually uses, or to auto`);
   return false;
 }
 
@@ -2054,14 +2056,14 @@ export function apply(ctx) {
       writeLocalConfigFile(configFile, cfg);
       bootNotes.push([
         'info',
-        `已建立本用户配置 ${configFile}（按代码默认值；插件不读也不写共享 profile）`,
+        `Created this user's config at ${configFile} (from code defaults; the plugin neither reads nor writes a shared profile)`,
       ]);
     } catch (err) {
-      bootNotes.push(['warn', `建本用户配置失败（${err?.message}），本次只在内存里用默认值：${configFile}`]);
+      bootNotes.push(['warn', `Failed to create this user's config (${err?.message}); using defaults in memory for this run: ${configFile}`]);
     }
   } else {
     // 内容坏了：先备份、再按默认值重建；IO 类错误（权限 / 被占用）不动原文件
-    const contentProblem = read.reason === '顶层不是对象' || String(read.reason ?? '').startsWith('不是合法 JSON');
+    const contentProblem = read.reason === 'Top level is not an object' || String(read.reason ?? '').startsWith('Not valid JSON');
     let backup = '';
     cfg = normalizeConfig({});
     if (contentProblem) {
@@ -2073,13 +2075,13 @@ export function apply(ctx) {
         writeLocalConfigFile(configFile, cfg);
         bootNotes.push([
           'warn',
-          `本用户配置读不了（${read.reason}）${backup ? `，已备份为 ${backup}` : ''}；已按默认值重建：${configFile}`,
+          `Cannot read this user's config (${read.reason})${backup ? `, backed up as ${backup}` : ''}; rebuilt from defaults: ${configFile}`,
         ]);
       } catch (err) {
-        bootNotes.push(['warn', `本用户配置读不了（${read.reason}）且重建失败（${err?.message}），本次只用默认值`]);
+        bootNotes.push(['warn', `Cannot read this user's config (${read.reason}) and rebuilding it failed (${err?.message}); using defaults for this run`]);
       }
     } else {
-      bootNotes.push(['warn', `本用户配置读不了（${read.reason}），本次只用默认值：${configFile}`]);
+      bootNotes.push(['warn', `Cannot read this user's config (${read.reason}); using defaults for this run: ${configFile}`]);
     }
   }
   let configRevision = 1;
@@ -2100,76 +2102,76 @@ export function apply(ctx) {
 
   function render() {
     return [
-      '# dsh-plugin-remote-access 状态（本文件含访问令牌，等于本机操作权限，别外传）',
-      `# 更新时间: ${new Date().toISOString()}`,
+      '# dsh-plugin-remote-access status (this file contains access tokens, which grant local control — do not share it)',
+      `# Updated: ${new Date().toISOString()}`,
       '',
-      urls.length ? `远程访问网址: ${urls.join('  ')}` : '远程访问网址: （尚未生成）',
-      cfg.accessCode && urls.length ? `手机访问: ${urls[0].split('?')[0]} —— 直接打开，输一次访问密码即可` : '',
-      `解锁密码: ${cfg.accessCode ? '已设置（网段内一次不过即拉黑）' : '未设置（必须用带票网址访问）'}`,
-      `已拉黑: ${[...new Set([...bannedHostsOf(cfg.denyCidrs), ...bans])].join(', ') || '(无)'}` +
-        '（在「设置 → 远程访问 → 排除的网段」里删掉对应项即可解封）',
-      `放行密钥: ${secretPathOf(cfg)}（改密码不会踢人；想让所有设备重新输密码就删掉它）`,
-      `本用户配置: ${configFile}（唯一配置源；插件不读也不写共享 profile）`,
-      `手机端缓存: ${(() => {
-        if (cfg.cacheEnabled === false) return '已关闭（cacheEnabled=false）';
+      urls.length ? `Remote access URL: ${urls.join('  ')}` : 'Remote access URL: (not generated yet)',
+      cfg.accessCode && urls.length ? `Phone access: ${urls[0].split('?')[0]} — open it directly and enter the access password once` : '',
+      `Unlock password: ${cfg.accessCode ? 'set (one failed attempt blocks the address)' : 'not set (ticketed URL required)'}`,
+      `Blocked hosts: ${[...new Set([...bannedHostsOf(cfg.denyCidrs), ...bans])].join(', ') || '(none)'}` +
+        '(delete the matching entry under Settings → Remote access → Excluded subnets to unblock)',
+      `Access secret: ${secretPathOf(cfg)} (changing the password does not sign anyone out; delete it to make every device re-enter the password)`,
+      `This user's config: ${configFile} (the only config source; the plugin neither reads nor writes a shared profile)`,
+      `Phone cache: ${(() => {
+        if (cfg.cacheEnabled === false) return 'off (cacheEnabled=false)';
         return (
-          `内容寻址 immutable · 无校验器 ${cfg.cacheTtlMinutes} 分钟（SWR ${CACHE_SWR_SECONDS / 3600} 小时）· ` +
-          `指纹探针${cfg.cacheProbe === false ? '关' : '开'} · 正文一律不落宿主盘`
+          `Content-addressed immutable · no validator for ${cfg.cacheTtlMinutes} min (SWR ${CACHE_SWR_SECONDS / 3600} h) · ` +
+          `fingerprint probe ${cfg.cacheProbe === false ? 'off' : 'on'} · response bodies never touch the host disk`
         );
       })()}`,
-      `缓存计数: immutable ${cacheStats.immutable} · 有校验器 ${cacheStats.validated} · ` +
-        `无校验器 ${cacheStats.ttl}（小资源缓冲 ${cacheStats.inline}，探针 ${cacheStats.probe}，探针失败 ${cacheStats.probeFail}）· ` +
-        `回给手机的 304 ${cacheStats.notModified} 次`,
+      `Cache counters: immutable ${cacheStats.immutable} · validated ${cacheStats.validated} · ` +
+        `no validator ${cacheStats.ttl} (small-asset buffer ${cacheStats.inline}, probes ${cacheStats.probe}, probe failures ${cacheStats.probeFail}) · ` +
+        `304s returned to the phone ${cacheStats.notModified} times`,
       // 流量账：排查「退出重进还是大流量」就看这几行 —— 谁在重传、重传了多少字节
       ...(() => {
         const t = trafficView(trafficStats, 5);
         const lines = [
-          `流量账（自 ${new Date(t.since).toISOString()}）: 送出 ${humanBytes(t.totalOut)}` +
-            `（其中没有缓存口径的 ${humanBytes(t.uncachedOut)}）· 收到 ${humanBytes(t.totalIn)}` +
-            ` · WebSocket 送 ${humanBytes(t.wsOut)} / 收 ${humanBytes(t.wsIn)}`,
+          `Traffic (since ${new Date(t.since).toISOString()}): sent ${humanBytes(t.totalOut)}` +
+            `(of which uncached ${humanBytes(t.uncachedOut)}) · received ${humanBytes(t.totalIn)}` +
+            ` · WebSocket sent ${humanBytes(t.wsOut)} / received ${humanBytes(t.wsIn)}`,
         ];
         for (const row of t.top) {
           lines.push(
-            `  送出 ${humanBytes(row.out)}（${row.hits} 次${row.cached === row.hits ? '，都带缓存口径' : `，其中 ${row.hits - row.cached} 次没带`}）  ${row.key}` +
+            `  sent ${humanBytes(row.out)} (${row.hits} times${row.cached === row.hits ? ', all cached' : `, ${row.hits - row.cached} uncached`})  ${row.key}` +
               `${row.reason ? ` —— ${row.reason}` : ''}`,
           );
         }
-        if (t.top.length === 0) lines.push('  （还没有流量记录）');
+        if (t.top.length === 0) lines.push('  (no traffic recorded yet)');
         return lines;
       })(),
-      `待答选择: ${
+      `Pending choices: ${
         cfg.notifyOnChoice
-          ? `${choice.pendingCount()} 条（安卓 App 在后台时会收到状态栏通知）`
-          : '通知已关闭（notifyOnChoice=false）'
+          ? `${choice.pendingCount()} pending (a notification appears when the Android app is in the background)`
+          : 'notifications off (notifyOnChoice=false)'
       }`,
-      `一轮结束: ${(() => {
+      `Round finished: ${(() => {
         const last = choice.finish();
-        const flag = cfg.notifyOnFinish ? '会通知手机' : '通知已关闭（notifyOnFinish=false）';
-        if (!last) return `还没有结束过（${flag}）`;
+        const flag = cfg.notifyOnFinish ? 'phone is notified' : 'notifications off (notifyOnFinish=false)';
+        if (!last) return `no round has finished yet (${flag})`;
         const when = new Date(last.at).toISOString();
         return last.ok
-          ? `最近一次：正常跑完（${Math.max(1, Math.round((last.ms || 0) / 1000))} 秒，${when}）· ${flag}`
-          : `最近一次：异常结束 —— ${last.reason}：${last.message}（${when}）· ${flag}`;
+          ? `last round: finished normally (${Math.max(1, Math.round((last.ms || 0) / 1000))} s, ${when}) · ${flag}`
+          : `last round: ended with an error — ${last.reason}: ${last.message} (${when}) · ${flag}`;
       })()}`,
-      `电脑窗口: ${(() => {
+      `Desktop window: ${(() => {
         const d = choice.desktopView();
-        if (!d.known) return '未知（本机页面没回报过 → 手机端一律按不可见处理）';
-        return `${d.visible ? '可见' : '不可见'}（${new Date(d.at).toISOString()} 回报）`;
+        if (!d.known) return 'unknown (the desktop page never reported; phone treats it as not visible)';
+        return `${d.visible ? 'visible' : 'not visible'} (reported ${new Date(d.at).toISOString()})`;
       })()}`,
-      `手机端: ${(() => {
+      `Phone: ${(() => {
         const p = choice.phone();
-        if (!p) return '还没自报过（外壳每次轮询都会带一份）';
+        if (!p) return 'never reported yet (the shell sends one with every poll)';
         const banner = p.notifications && p.importance >= 4;
         return (
-          `App ${p.app}，通知${p.notifications ? '已开' : '未开'}，横幅通道重要性=${p.importance}` +
-          `${banner ? '' : '（横幅弹不出来）'}（${new Date(p.at).toISOString()} 自报）`
+          `App ${p.app}, notifications ${p.notifications ? 'on' : 'off'}, banner channel importance=${p.importance}` +
+          `${banner ? '' : '(no banner possible)'} (reported ${new Date(p.at).toISOString()})`
         );
       })()}`,
       '',
-      '--- 生效配置 ---',
+      '--- Effective config ---',
       JSON.stringify({ ...cfg, accessCode: cfg.accessCode ? '***' : '' }, null, 2),
       '',
-      '--- 诊断 ---',
+      '--- Diagnostics ---',
       ...notes.map((n) => `${n.at}  [${n.level}] ${n.msg}`),
       '',
     ].join('\n');
@@ -2180,7 +2182,7 @@ export function apply(ctx) {
     try {
       fs.writeFileSync(statusPathOf(cfg), render(), { mode: 0o600 });
     } catch (err) {
-      try { ctx?.logger?.warn?.(`[remote-access] 写状态文件失败: ${err?.message}`); } catch { /* 忽略 */ }
+      try { ctx?.logger?.warn?.(`[remote-access] Failed to write status file: ${err?.message}`); } catch { /* 忽略 */ }
     }
   }
 
@@ -2198,7 +2200,7 @@ export function apply(ctx) {
     flush();
   };
 
-  note('info', `apply 开始；DSH_HOME=${process.env.DSH_HOME ?? '(未设置)'} DSH_PROFILE=${process.env.DSH_PROFILE ?? '(未设置)'}`);
+  note('info', `apply started; DSH_HOME=${process.env.DSH_HOME ?? '(not set)'} DSH_PROFILE=${process.env.DSH_PROFILE ?? '(not set)'}`);
   for (const [level, msg] of bootNotes) note(level, msg);
   // 文件里的密码如果没通过校验，**必须**看得见：静默失效会让人以为「设过了」，
   // 然后在手机上撞见 DSH 那句英文 401（以前就是这么坑的）。这里只说长度/字符要求，不回显密码本身。
@@ -2207,8 +2209,8 @@ export function apply(ctx) {
     if (rawCode && !cfg.accessCode) {
       note(
         'warn',
-        '「访问密码」没生效：只接受 4–12 位数字或字母，当前写的值里有不接受的字符。' +
-          `到「设置 → 远程访问 → 访问密码」改掉它，或直接编辑 ${configFile}。`,
+        'The access password did not take effect: only 4–12 letters or digits are accepted, and the value currently set contains characters that are not allowed.' +
+          `Change it under Settings → Remote access → Access password, or edit ${configFile} directly.`,
       );
     }
   }
@@ -2234,7 +2236,7 @@ export function apply(ctx) {
           if (cfg.notifyOnChoice && waiting > 0) {
             note(
               'info',
-              `模型发出选择（${waiting} 条待答）：${notifyText(request?.questions?.[0]?.question, 80)}`,
+              `The model is asking (${waiting} pending): ${notifyText(request?.questions?.[0]?.question, 80)}`,
             );
           }
         } catch { clear = () => {}; }
@@ -2249,12 +2251,12 @@ export function apply(ctx) {
         done.then(clear, clear);
         return done;
       }, { prepend: true });
-      note('debug', '已挂上 user-questions/request（最外层）：模型提问时记一条待答选择');
+      note('debug', 'Hooked user-questions/request (outermost): records a pending question when the model asks');
     } else {
-      note('debug', '这个上下文没有 ctx.on，模型提问不会记成待答选择（手机端也就收不到通知）');
+      note('debug', 'This context has no ctx.on, so model questions are not recorded as pending (and the phone gets no notification)');
     }
   } catch (err) {
-    note('warn', `挂「待答选择」监听失败: ${err?.message}`);
+    note('warn', `Failed to attach the pending-question listener: ${err?.message}`);
   }
 
   // ---------------------------------------------------------------- 一轮结束的通知（正常 / 异常）
@@ -2303,8 +2305,8 @@ export function apply(ctx) {
       note(
         'info',
         error
-          ? `一轮异常结束（${error.reason}）：${error.detail} → 已让手机端提醒`
-          : `一轮正常结束（用时 ${Math.max(1, Math.round(ms / 1000))} 秒）→ 已让手机端提醒`,
+          ? `Turn ended with an error (${error.reason}): ${error.detail} → phone alert queued`
+          : `Turn finished normally (took ${Math.max(1, Math.round(ms / 1000))} s) → phone alert queued`,
       );
     }
     return record;
@@ -2334,11 +2336,11 @@ export function apply(ctx) {
           finishTimer = setTimeout(() => {
             finishTimer = null;
             if (!runActive) return; // 这两秒里又跑起来了 → 这一条不算结束
-            try { publishFinish(); } catch (err) { note('warn', `报「一轮结束」失败: ${err?.message}`); }
+            try { publishFinish(); } catch (err) { note('warn', `Failed to report turn end: ${err?.message}`); }
           }, FINISH_DEBOUNCE_MS);
           finishTimer.unref?.();
         } catch (err) {
-          note('warn', `处理 agent/status 失败（不影响运行）: ${err?.message}`);
+          note('warn', `Failed to handle agent/status (does not affect the run): ${err?.message}`);
         }
       });
       // 只记第一个错误：后面的多半是它的连锁反应（重试、收尾），报一串只会更糊涂
@@ -2348,12 +2350,12 @@ export function apply(ctx) {
           if (!isMainAgent(agent)) return;
           if (!runError) runError = describeAgentError(payload?.error);
         } catch (err) {
-          note('warn', `处理 agent/error 失败（不影响运行）: ${err?.message}`);
+          note('warn', `Failed to handle agent/error (does not affect the run): ${err?.message}`);
         }
       });
-      note('debug', '已挂上 agent/status 与 agent/error：一轮结束（正常 / 异常）时通知手机');
+      note('debug', 'Hooked agent/status and agent/error: notifies the phone when a turn ends (normally or with an error)');
     } else {
-      note('debug', '这个上下文没有 ctx.on，一轮结束不会通知手机');
+      note('debug', 'This context has no ctx.on, so turn ends will not notify the phone');
     }
     if (typeof ctx?.effect === 'function') {
       ctx.effect(() => () => {
@@ -2364,7 +2366,7 @@ export function apply(ctx) {
       });
     }
   } catch (err) {
-    note('warn', `挂「一轮结束」监听失败: ${err?.message}`);
+    note('warn', `Failed to attach the turn-end listener: ${err?.message}`);
   }
 
   /**
@@ -2403,7 +2405,7 @@ export function apply(ctx) {
         return;
       }
       choice.reportDesktop(parsed.visible);
-      note('debug', `本机页面回报窗口可见性: ${parsed.visible ? '可见' : '不可见'}`);
+      note('debug', `Desktop page reported window visibility: ${parsed.visible ? 'visible' : 'not visible'}`);
       done(204, '');
     }).catch(() => done(400, '400 bad request\n'));
   }
@@ -2459,13 +2461,13 @@ export function apply(ctx) {
         return;
       }
       try {
-        const next = persistConfig({ ...pickConfig(cfg), ...patch }, '设置页', { restart: false });
+        const next = persistConfig({ ...pickConfig(cfg), ...patch }, 'Settings page', { restart: false });
         send(200, { ok: true, path: configFile, revision: configRevision, config: { ...pickConfig(next) } });
         // 先把回执发出去，再重挂监听：start() 会 closeAllConnections()，
         // 同步做会把正在回执的这条 POST 自己掐掉（远程页面看到的是「连接被重置」）。
         setImmediate(() => {
           if (!closed) {
-            try { start(); } catch (err) { note('error', `按新配置重挂监听失败: ${err?.message}`); }
+            try { start(); } catch (err) { note('error', `Failed to re-attach listeners with the new config: ${err?.message}`); }
           }
         });
       } catch (err) {
@@ -2485,12 +2487,12 @@ export function apply(ctx) {
           try {
             handlePresence(req, res);
           } catch (err) {
-            note('error', `处理窗口可见性回报时抛出异常（已兜住）: ${err?.message}`);
+            note('error', `Exception while handling the visibility report (caught): ${err?.message}`);
             try { res.destroy(); } catch { /* 已经断了 */ }
           }
         },
-      }), 'remote-access: 窗口可见性回报');
-      note('debug', `已注册 ${PRESENCE_PATH}：本机页面用它回报窗口可见性`);
+      }), 'remote-access: window visibility report');
+      note('debug', `Registered ${PRESENCE_PATH}: local pages report window visibility through it`);
 
       // 本机页面的设置表单走这条：只读写本用户 JSON，不碰 DSH 的 settings / profile
       ctx.effect(() => webServer.register({
@@ -2500,20 +2502,20 @@ export function apply(ctx) {
           try {
             handleConfig(req, res);
           } catch (err) {
-            note('error', `处理配置请求时抛出异常（已兜住）: ${err?.message}`);
+            note('error', `Exception while handling the config request (caught): ${err?.message}`);
             try { res.destroy(); } catch { /* 已经断了 */ }
           }
         },
-      }), 'remote-access: 本用户配置');
-      note('debug', `已注册 ${CONFIG_PATH}（本机）：设置页读写 ${configFile}`);
+      }), 'remote-access: user config');
+      note('debug', `Registered ${CONFIG_PATH} (local): the settings page reads and writes ${configFile}`);
     } else {
       note(
         'debug',
-        '拿不到 webServer，本机页面没法回报窗口可见性、也读写不了配置 —— 手机端一律按「窗口不可见」处理（照常通知）',
+        'No webServer available, so local pages cannot report window visibility or read/write the config — the phone treats the window as not visible (and notifies as usual)',
       );
     }
   } catch (err) {
-    note('warn', `注册窗口可见性路由失败: ${err?.message}`);
+    note('warn', `Failed to register the visibility route: ${err?.message}`);
   }
 
   // ---------------------------------------------------------------- 拉黑
@@ -2539,10 +2541,10 @@ export function apply(ctx) {
     const cidr = banCidrOf(peer);
     const denyCidrs = [...new Set([...(cfg.denyCidrs ?? []), cidr])];
     try {
-      persistConfig({ ...pickConfig(cfg), denyCidrs }, `拉黑 ${peer}`, { restart: false });
-      note('warn', `${peer} 密码错误，已写进本用户配置的「排除的网段」(${cidr})；删掉该项即可解封`);
+      persistConfig({ ...pickConfig(cfg), denyCidrs }, `Banned ${peer}`, { restart: false });
+      note('warn', `${peer} entered the wrong password and was added to this user's config under Excluded subnets (${cidr}); delete that entry to unblock`);
     } catch (err) {
-      note('error', `${peer} 密码错误，已拉黑（只在内存里）：写本用户配置失败 —— ${err?.message}`);
+      note('error', `${peer} entered the wrong password and was banned (memory only): writing this user's config failed — ${err?.message}`);
     }
   }
 
@@ -2639,13 +2641,13 @@ export function apply(ctx) {
       writeLocalConfigFile(configFile, { ...pickConfig(cfg), port: actualPort });
       saved = true;
     } catch (err) {
-      note('warn', `把端口 ${actualPort} 写进本用户配置失败：${err?.message}`);
+      note('warn', `Failed to write port ${actualPort} into this user's config: ${err?.message}`);
     }
     note(
       'warn',
-      `端口 ${busyPort} 已被占用（多半是另一个 Windows 用户 / 另一份 DSH 也在用）→ ` +
-        `本次改用 ${actualPort}` +
-        (saved ? `，并已写进本用户配置（${configFile}），下次仍用它` : '；本用户配置不可写，重启后可能再变'),
+      `Port ${busyPort} is already in use (probably another Windows user / another DSH instance is using it) → ` +
+        `Using ${actualPort} this time` +
+        (saved ? `, and wrote it into this user's config (${configFile}); it will be reused next time` : '; the config for this user is not writable, so this may change again after a restart'),
     );
     flush();
   }
@@ -2664,7 +2666,7 @@ export function apply(ctx) {
             (boundAddr, port) => {
               if (seq !== listenSeq || closed) return;
               urls.push(mintUrl(ticket, boundAddr, port));
-              if (cfg.printUrl) note('info', `远程访问网址: ${urls[urls.length - 1]}`);
+              if (cfg.printUrl) note('info', `Remote access URL: ${urls[urls.length - 1]}`);
               if (meta.adoptPort && !meta.adopted) {
                 meta.adopted = true;
                 adoptPort(port, meta.busyPort);
@@ -2679,12 +2681,12 @@ export function apply(ctx) {
               port: wantPort,
               config: handleConfig,
               onError: (err) => {
-                note('error', `监听 ${addr} 失败: ${err?.message}`);
+                note('error', `Failed to listen on ${addr}: ${err?.message}`);
                 // 只对「端口被占用」退让一次：换一个空闲端口继续服务，而不是整个远程入口都打不开。
                 if (seq !== listenSeq || closed || fellBack) return;
                 if (err?.code !== 'EADDRINUSE' || wantPort === 0) return;
                 fellBack = true;
-                note('warn', `端口 ${wantPort} 被占用：换一个空闲端口重试`);
+                note('warn', `Port ${wantPort} is in use: retrying on a free port`);
                 findFreePort(addr).then((port) => {
                   if (seq !== listenSeq || closed) return;
                   stopServers();
@@ -2695,7 +2697,7 @@ export function apply(ctx) {
           ),
         );
       } catch (err) {
-        note('error', `启动 ${addr} 失败: ${err?.message}`);
+        note('error', `Failed to start ${addr}: ${err?.message}`);
       }
     }
   }
@@ -2703,31 +2705,31 @@ export function apply(ctx) {
   function start() {
     stopServers();
     if (!cfg.enabled) {
-      note('info', 'enabled=false，不启动');
+      note('info', 'enabled=false, not starting');
       return;
     }
 
     const up = resolveUpstream(ctx, cfg, note);
     if (!up) {
-      note('error', '找不到 DSH 界面端口：把本用户配置里的 upstream 设成 http://127.0.0.1:<端口>');
+      note('error', 'Cannot find the DSH UI port: set upstream to http://127.0.0.1:<port> in the per-user config');
       return;
     }
-    note('info', `上游确定为 ${up.host}:${up.port}`);
+    note('info', `Upstream is ${up.host}:${up.port}`);
     void verifyUpstream(up, note);
 
     ticket = mintTicket(ctx, up, note);
     cookieValue = loadSecret(cfg);
     refreshBans(true);
     if (cfg.accessCode) {
-      note('info', '解锁密码已启用：网段内直接打开裸地址、输一次密码即可（输错一次即写进「排除的网段」）');
+      note('info', 'Unlock password enabled: within the subnet, open the bare address and enter the password once (one wrong entry writes you into Excluded subnets)');
     }
-    if (bans.size) note('warn', `当前拉黑 ${bans.size} 个地址: ${[...bans].join(', ')}`);
+    if (bans.size) note('warn', `Currently ${bans.size} banned addresses: ${[...bans].join(', ')}`);
 
     currentUp = up;
     currentAddrs = cfg.listen === 'auto' ? localAddrsIn(cfg.allowCidrs) : cfg.listen;
-    note('info', `本机候选地址(${JSON.stringify(cfg.allowCidrs)}) = ${JSON.stringify(currentAddrs)}`);
+    note('info', `Local candidate addresses (${JSON.stringify(cfg.allowCidrs)}) = ${JSON.stringify(currentAddrs)}`);
     if (currentAddrs.length === 0) {
-      note('error', '没有可监听的本机地址：请把 allowCidrs 改成实际网段，或显式设置 listen');
+      note('error', 'No local address to listen on: change allowCidrs to a real subnet, or set listen explicitly');
       return;
     }
 
@@ -2739,7 +2741,7 @@ export function apply(ctx) {
     if (closed) return;
     closed = true;
     stopServers();
-    note('info', '已停止监听');
+    note('info', 'Stopped listening');
   }
 
   // ---------------------------------------------------------------- 配置读写（唯一入口）
@@ -2758,7 +2760,7 @@ export function apply(ctx) {
     const changed = Object.keys(next).filter((key) => JSON.stringify(next[key]) !== JSON.stringify(cfg[key]));
     cfg = next;
     configRevision += 1;
-    note('info', `配置已更新（${source}${changed.length ? `：${changed.join(', ')}` : ''}）→ ${configFile}`);
+    note('info', `Config updated (${source}${changed.length ? `：${changed.join(', ')}` : ''}）→ ${configFile}`);
     if (restart) start();
     else refreshBans(true);
     flush();
