@@ -27,14 +27,12 @@ GET /__remote_access__/config
 | Commit | Fix |
 |---|---|
 | `i18n: carry the English UI localization pass` | Keeps the English strings this profile already used. No logic change. |
-| `security: verify dsh-auth cookies before trusting them` | New `gate.authorizeStrict()`: a `dsh-auth-*` cookie counts only after the upstream itself answers non-401 to a replay. Verdicts are cached per cookie value for 30 s (max 64 entries). Used by `/config`, `/notify`, `/cache`, and WebSocket upgrades. |
-| `security: make the access code write-only` | `GET /config` returns `accessCode: ''` and `hasAccessCode: true/false`. A patch may still set a new code; leaving it blank keeps the current one. |
-| `security: require the gate on WebSocket upgrades` | `handleUpgrade` now calls `authorizeStrict` and answers `401` instead of proxying. HTTP and WS no longer diverge. |
-| `security: compare access codes in constant time` | `sameSecret()` hashes both sides and uses `timingSafeEqual`. |
+| `security: close the forged-cookie gate bypass` | `authorizeStrict()` verifies `dsh-auth` cookies against the upstream; `/config`, `/notify`, `/cache` and WS use it. Config GET masks the code. WS upgrades require the gate. Constant-time code compare. |
+| `security: close the two bypasses the first pass missed` | (1) Ticket auto-repair now needs the current ticket or the unlock cookie — a forged cookie name used to mint a real session through it. (2) Plugin endpoints match on the normalized path, and the whole `/__remote_access__/` namespace is refused over HTTP and WS. (3) Socket `error` handler attached before the first WS await. (4) The probe replays the whole Cookie header. (5) Probe accepts only 2xx/3xx, caches definitive answers only, keys by upstream, honours `rewriteHost`, caps in-flight probes and evicts the oldest verdict. (6) Blank `accessCode` in a patch means keep; `clearAccessCode: true` clears. (7) `/notify` bails out if the client vanished during the probe. |
 
 `authorize()` (pass-through traffic) is unchanged in intent: the upstream still
-validates those requests, and the unlock cookie is now matched by exact name
-rather than by substring.
+validates those requests. The ticket repair is the only place that injects a
+credential, so it now demands one that can be checked without the upstream.
 
 ## Reinstall / upgrade
 
@@ -44,8 +42,9 @@ The profile entry is a link, not a copy:
 dsh-plugin-remote-access -> link:C:/Workspace/deepseek-harness/third_party/dsh-plugin-remote-access
 ```
 
-So an edit here is the installed code. `index.js` (host half) is read when the plugin
-mounts, so restart DSH after changing it; `client.js` needs a page refresh only.
+So an edit here is the installed code. `index.js` (host half) is read when the
+plugin mounts, so reinstall or restart DSH after changing it; `client.js` needs a
+page refresh only.
 
 If dshmarket offers `1.5.0` again, it is the upstream package, not this fork. Do not
 let it overwrite the link: remove the entry first, or reinstall from this folder and
@@ -63,24 +62,27 @@ GET /__remote_access__/config
   Cookie: dsh-auth-forged=1              -> 401   (was 200 + access code)
   Cookie: dsh-auth-nope=1                -> 401
   Cookie: <real dsh-auth cookie>         -> 200, accessCode '', hasAccessCode true
+  Cookie: dsh-auth-stale=1; <real>       -> 200   (whole Cookie header replayed)
   Cookie: dsh-ra-ok=<unlock cookie>      -> 200, accessCode '', hasAccessCode true
+  Cookie: xdsh-ra-ok=<unlock cookie>     -> 401   (exact name)
+
+GET / with Cookie: dsh-auth-forged=1     -> 200 unlock page, no Set-Cookie, no 303
+GET /__remote_access__/./config          -> 401
+GET /__remote_access__/%2e/config        -> 401
+GET /__remote_access__/presence          -> 404   (namespace never proxied)
 ```
 
-`WebSocket` upgrade with a forged cookie now answers `401`; the same upgrade with the
-unlock cookie is forwarded and the upstream decides.
-
+`WebSocket` upgrade with a forged cookie answers `401`; with a real cookie (or the
+unlock cookie) it is forwarded and the upstream decides.
 
 ## Verification
 
 ```
-node tools/test-remote-access.mjs
-node tools/test-client.mjs
-node tools/check-config-schema.mjs
-node tools/check-dsh-compat.mjs
+node tools/test-remote-access.mjs   # 182 checks
+node tools/test-client.mjs          # 32 checks
+node tools/check-config-schema.mjs  # 13 checks
+node tools/check-dsh-compat.mjs     # needs an unpacked DSH runtime
 ```
-
-Plus the live check: `GET /__remote_access__/config` with a forged
-`dsh-auth-*` cookie must answer 401.
 
 ## Known remaining issue (not fixed here)
 
@@ -91,9 +93,9 @@ should not rely on this fork until that is rewritten.
 
 ## Limits of the fix
 
-- The upstream probe treats any answer other than 401/403 as "cookie accepted". That
-  holds for this DSH (an unauthenticated request gets 401), but a deployment that
-  redirects unauthenticated requests to a login page would make the probe too lenient.
+- The upstream probe treats only 2xx/3xx as "cookie accepted". That holds for this
+  DSH; a deployment that serves its login page with 200 would make the probe too
+  lenient.
 - A verdict is cached for 30 seconds, so a cookie revoked upstream stays usable for
   at most that long.
 - When the upstream is unreachable, a request that relies on the DSH cookie (rather
