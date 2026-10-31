@@ -100,8 +100,9 @@ should not rely on this fork until that is rewritten.
   at most that long.
 - When the upstream is unreachable, a request that relies on the DSH cookie (rather
   than the unlock cookie) gets 401 after the 5 s probe timeout.
-- If `rewriteHost` is false, the probe still rewrites Host, which can disagree with
-  how the proxy forwards that deployment's traffic.
+- Clearing the access code from the settings UI is not wired yet: the page can set a
+  new code, and `clearAccessCode: true` clears it through the endpoint or the JSON
+  file. `hasAccessCode` is returned for a future hint in the page.
 
 
 ## Upstream
