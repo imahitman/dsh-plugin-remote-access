@@ -91,8 +91,10 @@ await import(pathToFileURL(clientPath).href);
 check('client.js 通过 module-loader 注册', plugin !== null && typeof plugin.apply === 'function');
 check('注册进 settings.section', plugin.inject.includes('slots') && plugin.inject.includes('remote'));
 check(
-  '不再声明 configForms / remote.settings（不读写共享 profile）',
-  !plugin.inject.includes('configForms') && !plugin.inject.includes('remote.settings'),
+  '插件配置不走 configForms；remote.settings 只用于默认权限',
+  !plugin.inject.includes('configForms') &&
+    plugin.inject.includes('remote.settings') &&
+    String(fs.readFileSync(clientPath, 'utf8')).includes("mutate('permission'"),
   plugin.inject.join(','),
 );
 

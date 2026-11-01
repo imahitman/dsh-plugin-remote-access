@@ -40,7 +40,8 @@ check(
   'index.js 挂了配置端点 /__remote_access__/config',
   indexCode.includes("'/__remote_access__/config'") || indexCode.includes('"__remote_access__/config"'),
 );
-check('client.js 不碰 configForms / ctx.remote.settings（不读写共享 profile）', !/configForms|remote\s*\.\s*settings/.test(clientCode));
+check('client.js 不碰 configForms（本插件配置只走自己的端点）', !/configForms/.test(clientCode));
+check('client.js 用官方 settings 只写默认权限', /mutate\(\s*['"]permission['"]/.test(clientCode));
 check('client.js 走插件自己的配置端点', clientCode.includes('/__remote_access__/config'));
 check('client.js 的 inject 不再声明共享配置服务', /inject:\s*\[[^\]]*\]/.test(clientCode) && !/inject:[^\]]*configForms/.test(clientCode));
 

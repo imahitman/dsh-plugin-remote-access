@@ -87,14 +87,43 @@ The APK in this fork is built locally from `android/`, not the upstream release.
 - `targetSdk 34`, not 35: Android 15 forces edge-to-edge for apps targeting 35, and this
   shell has no inset handling, so the WebView drew under the status bar. Target 34 keeps
   the legacy "system bars reserve space" behaviour. `compileSdk` stays 35.
-- Version: `versionCode 20`, `versionName 1.5.0-local.4` (address field: the IME "Go" action now connects).
+- Version: `versionCode 21`, `versionName 1.5.0-local.5`.
 - Launcher icon: the DeepSeek whale, generated from the desktop app's `resources/icon.png` (1024 px) into every density plus the adaptive foreground.
 - Signing key: `android/dsh-remote-local.jks` with `android/keystore.properties`
   (both gitignored). This is **not** the upstream key, so Android refuses to install the
   first build over the released app — uninstall the old DSH once. Later builds signed
   with the same key install as updates. Keep the `.jks`.
 - Output: `android/app/build/outputs/apk/release/app-release.apk`; a copy is kept at
-  `C:\Workspace\deepseek-harness\dist\dsh-remote-1.5.0-local.4.apk`.
+  `C:\Workspace\deepseek-harness\dist\dsh-remote-1.5.0-local.5.apk`.
+- Debug builds enable `WebView.setWebContentsDebuggingEnabled` (release builds do not), so a
+  test build can be inspected over CDP (`adb forward` to `webview_devtools_remote_<pid>`).
+
+## Default permission chip (fork addition)
+
+DSH renders its permission picker only when a session projection exists, so a brand-new
+session cannot choose write access. The fork adds a `Permissions: …` chip in the composer:
+
+- Read: `GET /__remote_access__/permission` (catalog + current default). Guarded by the
+  same strict gate as `/config`.
+- Write: the client's `remote.settings.mutate('permission', defaultPreset)`, the official
+  path. Writing through the Host service from the plugin's own fiber fails with
+  `HMR transactions cannot be nested`, so the host endpoint is read-only in practice.
+- The client declares `remote.settings` in its `inject`; without that declaration the
+  namespace is absent (`ctx.remote.settings` undefined).
+- Verified on the Android 36 emulator: menu shows Read-only / Workspace write / Full access /
+  Auto, choosing one changes the chip and the Host's `permission.defaultPreset`.
+
+## Back gesture verification
+
+Tested on a genuinely remote page (`http://10.0.2.2:19388` from the emulator):
+
+- drawer open → back closes it, app stays in the foreground;
+- model popover open → back closes it, app stays;
+- nothing open → back backgrounds the app (no WebView history).
+
+The earlier "back backgrounds with the drawer open" finding was a test artifact: connecting
+through `127.0.0.1` makes DSH treat the page as **local**, so the phone layout and
+`window.__dshRaBack` never mount. Use a non-loopback host for remote-UI tests.
 
 Build command:
 

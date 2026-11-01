@@ -421,6 +421,12 @@ const CACHE_PATH = '/__remote_access__/cache';
  * 只读写 `$DSH_HOME/remote-access-config.json`，不碰 DSH 的 settings / profile。
  */
 const CONFIG_PATH = '/__remote_access__/config';
+/**
+ * Default permission preset for sessions created next. DSH's own permission picker only
+ * renders once a session has a `permissions` projection, so a brand-new session cannot
+ * choose one; this endpoint lets a small chip in the composer set the deployment default.
+ */
+const PERMISSION_PATH = '/__remote_access__/permission';
 /** 本插件自己的命名空间前缀：落在这里的请求绝不能转发给上游 */
 const PLUGIN_PREFIX = '/__remote_access__';
 
@@ -1445,6 +1451,21 @@ function startProxy(addr, cfg, up, note, onListening, gate, choice, cacheStats, 
         return;
       }
       opts.config(req, res);
+      return;
+    }
+
+    // Default permission preset for the sessions this page starts next.
+    if (pathname === PERMISSION_PATH) {
+      if (!(await gate.authorizeStrict(req))) {
+        res.writeHead(401, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+        res.end(JSON.stringify({ ok: false, error: 'unauthorized' }));
+        return;
+      }
+      if (typeof opts.permission !== 'function') {
+        deny(res, 404, '404 not found\n');
+        return;
+      }
+      await opts.permission(req, res);
       return;
     }
 
@@ -2698,6 +2719,92 @@ export function apply(ctx) {
     }).catch(() => send(400, { ok: false, error: 'bad request' }));
   }
 
+  /**
+   * Default permission preset for sessions created next.
+   *
+   * DSH renders its permission picker only when a Session projection exists, so a brand-new
+   * session has no way to choose one. This endpoint reports the deployment catalog and writes
+   * `permission.defaultPreset` through the Host settings service; the composer chip in
+   * `client.js` calls it.
+   */
+  async function handlePermission(req, res) {
+    const send = (code, body) => {
+      try {
+        res.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+        res.end(JSON.stringify(body));
+      } catch { try { res.destroy(); } catch { /* 已经断了 */ } }
+    };
+    const presets = typeof ctx.get === 'function' ? ctx.get('permissionPresets') : undefined;
+    if (!presets || typeof presets.catalog !== 'function') {
+      send(503, { ok: false, error: 'permission presets are not available on this host' });
+      return;
+    }
+    let catalog;
+    try {
+      catalog = presets.catalog();
+    } catch (err) {
+      send(500, { ok: false, error: String(err?.message ?? err) });
+      return;
+    }
+    const options = (catalog?.options ?? []).map((option) => ({
+      value: String(option.value),
+      name: String(option.name ?? ''),
+      description: String(option.description ?? ''),
+    }));
+    if (req.method === 'GET') {
+      let current = String(catalog?.defaultPreset ?? options[0]?.value ?? '');
+      let revision;
+      try {
+        const settings = ctx.get('settings');
+        const described = settings?.describe?.() ?? [];
+        const view = Array.isArray(described) ? described.find((entry) => entry?.ns === 'permission') : undefined;
+        if (typeof view?.value?.defaultPreset === 'string') current = view.value.defaultPreset;
+        if (Number.isInteger(view?.revision)) revision = view.revision;
+      } catch { /* 用 catalog 自带的默认值 */ }
+      send(200, { ok: true, current, revision, options });
+      return;
+    }
+    if (req.method !== 'POST') {
+      send(405, { ok: false, error: '405 method not allowed' });
+      return;
+    }
+    if (!String(req.headers['content-type'] ?? '').toLowerCase().includes('application/json')) {
+      send(415, { ok: false, error: '415 unsupported media type: send application/json' });
+      return;
+    }
+    let body;
+    try {
+      body = JSON.parse(await readSmallBody(req, 16 * 1024));
+    } catch {
+      send(400, { ok: false, error: 'body is not JSON' });
+      return;
+    }
+    const next = String(body?.defaultPreset ?? '');
+    if (!options.some((option) => option.value === next)) {
+      send(400, { ok: false, error: `unknown preset: ${next || '(empty)'}` });
+      return;
+    }
+    const settings = typeof ctx.get === 'function' ? ctx.get('settings') : undefined;
+    if (!settings || typeof settings.update !== 'function') {
+      send(503, { ok: false, error: 'settings service is not available' });
+      return;
+    }
+    try {
+      // Run the write on a later tick. A settings update triggers a config reload, and doing
+      // that synchronously inside this webServer handler lands inside the plugin's own HMR
+      // transaction ("HMR transactions cannot be nested"). One setImmediate later is outside it.
+      await new Promise((resolve, reject) => {
+        setImmediate(() => {
+          settings.update('permission', { defaultPreset: next }).then(resolve, reject);
+        });
+      });
+      note('info', `Default permission preset for new sessions set to ${next}`);
+      send(200, { ok: true, current: next });
+    } catch (err) {
+      send(500, { ok: false, error: String(err?.message ?? err) });
+    }
+  }
+
   try {
     const webServer = typeof ctx.get === 'function' ? ctx.get('webServer') : undefined;
     if (webServer && typeof webServer.register === 'function') {
@@ -2730,6 +2837,18 @@ export function apply(ctx) {
         },
       }), 'remote-access: user config');
       note('debug', `Registered ${CONFIG_PATH} (local): the settings page reads and writes ${configFile}`);
+
+      // 新会话默认权限：本机页面与手机页面走同一个处理函数
+      ctx.effect(() => webServer.register({
+        kind: 'exact',
+        path: PERMISSION_PATH,
+        handler: (req, res) => {
+          handlePermission(req, res).catch((err) => {
+            note('error', `Exception while handling the permission request (caught): ${err?.message}`);
+            try { res.destroy(); } catch { /* 已经断了 */ }
+          });
+        },
+      }), 'remote-access: default permission preset');
     } else {
       note(
         'debug',
@@ -2946,6 +3065,7 @@ export function apply(ctx) {
             {
               port: wantPort,
               config: handleConfig,
+              permission: handlePermission,
               onError: (err) => {
                 note('error', `Failed to listen on ${addr}: ${err?.message}`);
                 // 只对「端口被占用」退让一次：换一个空闲端口继续服务，而不是整个远程入口都打不开。

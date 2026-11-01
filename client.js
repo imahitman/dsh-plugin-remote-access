@@ -1346,9 +1346,23 @@ html[data-ra-layout="phone"][data-ra-drawer] body[data-we-wallpaper] [data-ra-si
         let count = 0;
         if (topOfficialOverlay()) count += 1;
         if (rightPanelOpen()) count += 1;
-        if (document.documentElement.hasAttribute('data-ra-drawer')) count += 1;
+        // 抽屉：优先读我们自己的标记，再回退到官方 frame 的属性。
+        // 后者是同步 200ms 才刷一次的，刚点开侧栏就按返回时可能还没打上标记 —— 那样外壳会以为
+        // 没有可关的层，直接把 App 退到后台（真机上复现过）。两处都算，宁多勿漏。
+        if (drawerOpenNow()) count += 1;
         if (activeGlobalPanel()) count += 1;
         return count;
+      }
+
+      /** 左侧栏是不是正以抽屉形态展开（手机布局） */
+      function drawerOpenNow() {
+        if (document.documentElement.hasAttribute('data-ra-drawer')) return true;
+        try {
+          const frame = document.querySelector('[data-slot="root"] > *');
+          return Boolean(frame && frame.hasAttribute('data-ra-frame') && !frame.hasAttribute('data-sidebar-collapsed'));
+        } catch {
+          return false;
+        }
       }
 
       /** 关掉最上面那层；返回是否交出了一层（外壳吃掉这一下返回键） */
@@ -1371,8 +1385,26 @@ html[data-ra-layout="phone"][data-ra-drawer] body[data-we-wallpaper] [data-ra-si
           }
         }
         if (rightPanelOpen()) return clickLabel('Collapse right sidebar');
-        if (document.documentElement.hasAttribute('data-ra-drawer')) return clickLabel('Collapse sidebar');
+        if (drawerOpenNow()) return clickLabel('Collapse sidebar') || clickSidebarToggle();
         if (activeGlobalPanel()) return backToConversation();
+        return false;
+      }
+
+      /**
+       * 兜底：直接点官方顶栏那枚侧栏开关（展开时它的 aria-label 会变，这里按几何位置找最左上的按钮）。
+       * 只在 label 文案对不上时才会走到，正常路径仍是 clickLabel。
+       */
+      function clickSidebarToggle() {
+        try {
+          const buttons = [...document.querySelectorAll('button, [role="button"]')];
+          for (const b of buttons) {
+            const r = b.getBoundingClientRect();
+            if (r.width > 0 && r.height > 0 && r.top < 120 && r.left < 120 && isClickable(b)) {
+              b.click();
+              return true;
+            }
+          }
+        } catch { /* 忽略 */ }
         return false;
       }
 
@@ -1593,6 +1625,224 @@ html[data-ra-layout="phone"][data-ra-drawer] body[data-we-wallpaper] [data-ra-si
     }
 
     /**
+     * 「新会话默认权限」小胶囊。
+     *
+     * DSH 自己的权限选择器只在**已经有会话投影**时出现，所以新建会话时选不了写权限
+     * （用户看到的就是「只有模型选择」）。这里在输入区加一个小胶囊，读写
+     * `/__remote_access__/permission`：它落到宿主 settings 的 `permission.defaultPreset`，
+     * 对**接下来创建的每个会话**生效。已有会话里 DSH 自己的选择器仍在，两者互不覆盖：
+     * 这个胶囊写默认值，那个写当前会话。
+     *
+     * 端点不存在（老宿主）或未授权时，胶囊自动不出现。
+     */
+    function startPermissionChip(ctx) {
+      if (typeof document === 'undefined' || typeof window === 'undefined') return () => {};
+      const path = '/__remote_access__/permission';
+      let stopped = false;
+      let options = [];
+      let current = '';
+      let chip = null;
+      let menu = null;
+      let timer = null;
+      let loading = false;
+
+      const doc = document;
+
+      const nameOf = (value) => {
+        const builtin = {
+          'read-only': 'Read-only',
+          'workspace-write': 'Workspace write',
+          'danger-full-access': 'Full access',
+          auto: 'Auto',
+          custom: 'Custom',
+        };
+        if (builtin[value]) return builtin[value];
+        const hit = options.find((option) => option.value === value);
+        return hit && hit.name ? hit.name : value;
+      };
+
+      const labelChip = () => {
+        if (!chip) return;
+        chip.textContent = `Permissions: ${current ? nameOf(current) : '…'}`;
+        chip.title = 'Default permission preset for sessions you start next';
+      };
+
+      const removeChip = () => {
+        try { chip?.remove(); } catch { /* 忽略 */ }
+        chip = null;
+      };
+
+      async function load() {
+        if (stopped || loading) return;
+        loading = true;
+        try {
+          const res = await window.fetch(path, { cache: 'no-store', headers: { accept: 'application/json' } });
+          if (!res.ok) {
+            // 未授权（还没解锁）/ 老宿主没有这个端点 → 不显示胶囊，页面其余部分照旧
+            if (res.status === 401 || res.status === 403 || res.status === 404 || res.status === 503) removeChip();
+            return;
+          }
+          const data = await res.json();
+          if (!data?.ok || !Array.isArray(data.options)) return;
+          options = data.options;
+          current = String(data.current ?? '');
+          labelChip();
+        } catch {
+          /* 网络错误先留着胶囊，下一轮再试 */
+        } finally {
+          loading = false;
+        }
+      }
+
+      function closeMenu() {
+        if (!menu) return;
+        try { menu.remove(); } catch { /* 忽略 */ }
+        menu = null;
+        doc.removeEventListener('click', onOutside, true);
+        doc.removeEventListener('keydown', onKey, true);
+      }
+
+      function onOutside(event) {
+        if (menu && !menu.contains(event.target) && event.target !== chip) closeMenu();
+      }
+
+      function onKey(event) {
+        if (event.key === 'Escape') closeMenu();
+      }
+
+      async function choose(value) {
+        if (!value || value === current) { closeMenu(); return; }
+        closeMenu();
+        try {
+          // 写：走 DSH 自己的 Remote settings（与官方设置页同一条路；本插件的 inject 已声明
+          // remote.settings）。宿主端直接 settings.update 会撞 "HMR transactions cannot be nested"。
+          const settings = ctx?.remote?.settings;
+          if (settings && typeof settings.describe === 'function' && typeof settings.mutate === 'function') {
+            const view = await settings.describe();
+            const envelope = view && typeof view === 'object' && view.value && typeof view.value === 'object' ? view.value : view;
+            const ns = (envelope?.namespaces ?? []).find((entry) => entry.ns === 'permission');
+            const revision = Number.isInteger(ns?.revision) ? ns.revision : undefined;
+            const response = await settings.mutate('permission', [{ op: 'set', path: ['defaultPreset'], value }], revision);
+            if (!response?.ok) throw new Error(response?.error ?? 'settings mutate failed');
+            current = value;
+            labelChip();
+            return;
+          }
+          // 兜底：本插件端点（老宿主或没有 Remote settings 的页面）
+          const res = await window.fetch(path, {
+            method: 'POST',
+            cache: 'no-store',
+            headers: { 'content-type': 'application/json', accept: 'application/json' },
+            body: JSON.stringify({ defaultPreset: value }),
+          });
+          const data = await res.json().catch(() => null);
+          if (!res.ok || !data?.ok) throw new Error(data?.error ?? `HTTP ${res.status}`);
+          current = value;
+          labelChip();
+        } catch (err) {
+          try { console.error('[remote-access] Could not set the default permission preset', err); } catch { /* 忽略 */ }
+          // 失败时把胶囊上的文字改回去，别让界面停在用户以为已经生效的状态
+          labelChip();
+        }
+      }
+
+      function openMenu() {
+        if (menu) { closeMenu(); return; }
+        if (!options.length) return;
+        menu = doc.createElement('div');
+        menu.setAttribute('role', 'menu');
+        Object.assign(menu.style, {
+          position: 'fixed',
+          zIndex: '90',
+          minWidth: '190px',
+          padding: '4px',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: '2px',
+          borderRadius: '10px',
+          border: '1px solid rgba(127,127,127,.35)',
+          background: 'var(--dsw-alias-bg-base, #17181c)',
+          color: 'var(--dsw-alias-label-primary, inherit)',
+          boxShadow: '0 12px 32px rgba(0,0,0,.35)',
+        });
+        for (const option of options) {
+          const item = doc.createElement('button');
+          item.type = 'button';
+          item.textContent = nameOf(option.value);
+          if (option.description) item.title = option.description;
+          Object.assign(item.style, {
+            textAlign: 'left',
+            padding: '8px 10px',
+            borderRadius: '7px',
+            border: '0',
+            background: option.value === current ? 'rgba(127,127,127,.18)' : 'transparent',
+            color: 'inherit',
+            font: 'inherit',
+            cursor: 'pointer',
+          });
+          item.addEventListener('click', (event) => { event.stopPropagation(); choose(option.value); });
+          menu.appendChild(item);
+        }
+        doc.body.appendChild(menu);
+        const rect = chip.getBoundingClientRect();
+        const width = menu.offsetWidth || 190;
+        const height = menu.offsetHeight || 0;
+        menu.style.left = `${Math.max(8, Math.min(rect.left, window.innerWidth - width - 8))}px`;
+        menu.style.top = `${Math.max(8, rect.top - height - 8)}px`;
+        // 下一拍再挂「点外面关闭」，否则这次点击会立刻把菜单关掉
+        setTimeout(() => {
+          if (stopped || !menu) return;
+          doc.addEventListener('click', onOutside, true);
+          doc.addEventListener('keydown', onKey, true);
+        }, 0);
+      }
+
+      function ensureChip() {
+        if (stopped) return;
+        const composer = doc.querySelector('[data-slot="conversation.composer.bar"]');
+        if (!composer) { removeChip(); return; }
+        if (!chip) {
+          chip = doc.createElement('button');
+          chip.type = 'button';
+          chip.setAttribute('data-ra-permission', '');
+          Object.assign(chip.style, {
+            fontSize: '12px',
+            lineHeight: '18px',
+            padding: '3px 8px',
+            margin: '0 6px',
+            borderRadius: '8px',
+            border: '1px solid rgba(127,127,127,.35)',
+            background: 'transparent',
+            color: 'inherit',
+            cursor: 'pointer',
+            whiteSpace: 'nowrap',
+            opacity: '0.85',
+          });
+          chip.addEventListener('click', (event) => { event.stopPropagation(); openMenu(); });
+          labelChip();
+        }
+        if (chip.isConnected) return;
+        const model = composer.querySelector('[aria-label^="Select model"]');
+        if (model && model.parentElement) model.parentElement.insertBefore(chip, model);
+        else composer.appendChild(chip);
+      }
+
+      load();
+      ensureChip();
+      timer = typeof window.setInterval === 'function' ? window.setInterval(() => { ensureChip(); }, 1500) : null;
+      const onVisible = () => { if (doc.visibilityState === 'visible') { ensureChip(); load(); } };
+      doc.addEventListener('visibilitychange', onVisible);
+
+      return () => {
+        stopped = true;
+        if (timer) window.clearInterval(timer);
+        doc.removeEventListener('visibilitychange', onVisible);
+        closeMenu();
+        removeChip();
+      };
+    }
+
+    /**
      * 「UI 设置」控制器：只把**外观 / 字号**投影到远程页面的本页 DOM。
      * 另外三项在 DSH 0.2.1 上只提供「写宿主设置」的入口，而本插件不写任何别的配置，
      * 所以它们跟随电脑设置（设置页状态行会写明）。
@@ -1642,8 +1892,10 @@ html[data-ra-layout="phone"][data-ra-drawer] body[data-we-wallpaper] [data-ra-si
     }
 
     return {
-      // 服务必须声明才能访问，否则属性访问会抛 "... without inject"
-      inject: ['slots', 'remote'],
+      // 服务必须声明才能访问，否则属性访问会抛 "... without inject"。
+      // remote.settings：本插件自己的配置**不用**它（只读写本用户 JSON），
+      // 但「默认权限」这一项是 DSH 自己的设置，官方入口就是它。
+      inject: ['slots', 'remote', 'remote.settings'],
       apply(ctx) {
         // 所有配置读写都走本插件自己的端点（唯一数据源：本用户 JSON）。
         // 不用 ctx.configForms / ctx.remote.settings —— 它们读写的是共享 profile。
@@ -1654,9 +1906,11 @@ html[data-ra-layout="phone"][data-ra-drawer] body[data-we-wallpaper] [data-ra-si
         const stopUi = startUiSettingsController(ctx, store);
         // 反过来：只有本机页面才上报窗口可见性（安卓外壳靠它决定要不要弹通知）
         const stopPresence = startPresenceReporter(ctx);
+        // 输入区的「默认权限」胶囊：新会话没有会话投影时也能先定写权限
+        const stopChip = startPermissionChip(ctx);
         try {
           if (typeof ctx.effect === 'function') ctx.effect(() => stopLayout);
-          if (typeof ctx.effect === 'function') ctx.effect(() => () => { stopLayout(); stopUi(); stopPresence(); });
+          if (typeof ctx.effect === 'function') ctx.effect(() => () => { stopLayout(); stopUi(); stopPresence(); stopChip(); });
         } catch { /* 忽略 */ }
 
         function Panel() {

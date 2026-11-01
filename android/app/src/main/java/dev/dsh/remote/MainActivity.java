@@ -399,6 +399,11 @@ public class MainActivity extends Activity {
     webHost = new FrameLayout(this);
 
     web = new WebView(this);
+    // Debug builds can be inspected through chrome://inspect / CDP (adb forward to the
+    // webview_devtools_remote socket). Release builds keep it off.
+    if ((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
+      WebView.setWebContentsDebuggingEnabled(true);
+    }
     WebSettings s = web.getSettings();
     s.setJavaScriptEnabled(true);
     s.setDomStorageEnabled(true);

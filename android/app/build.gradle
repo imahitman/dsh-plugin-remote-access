@@ -21,8 +21,8 @@ android {
     // draws under the status bar. This shell has no inset handling (the page does its own
     // layout), so keep the legacy "system bars reserve space" behaviour.
     targetSdk 34
-    versionCode 20
-    versionName '1.5.0-local.4'
+    versionCode 21
+    versionName '1.5.0-local.5'
   }
 
   if (keystoreFile.exists()) {
