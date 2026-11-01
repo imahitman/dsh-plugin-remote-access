@@ -164,6 +164,11 @@ should not rely on this fork until that is rewritten.
   file. `hasAccessCode` is returned for a future hint in the page.
 
 
+## Docs
+
+- [`docs/responsive-rework.md`](docs/responsive-rework.md) — parked responsive-rework findings,
+  the six-item plan, and the emulator/CDP test notes, including the loopback-origin trap.
+
 ## Upstream
 
 The upstream repository had no issue for the bypass when this fork was made.
