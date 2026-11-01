@@ -594,8 +594,12 @@ public class MainActivity extends Activity {
    *   2) 错误页：→ 回地址页改地址（主框架失败之后 WebView 里已经没有一个能看的页面了，
    *      「回网页」只会退回一张白页，所以那一档不做）；
    *   3) 网页：先问网页「手机布局里还有没有该先关掉的浮层」（抽屉 / 右栏 / 设置面板）；
-   *   4) 网页没有浮层可关，才轮到「网页历史后退」；
-   *   5) 都没有 → **退到后台**（不是退出 App，见 pushToBack）。
+   *   4) 网页没有浮层可关 → **退到后台**。
+   *
+   * 第 4 步刻意**不走网页历史后退**：这是本 fork 与上游 1.4.1 的唯一行为差异。
+   * WebView 里的历史大多是 SPA 自己的视图切换，手势一滑就退回上一个页面/会话，
+   * 与「返回 = 离开当前界面」的预期相反；这里换成一次确定的「退到后台」。
+   * 代价：页面内部想靠手势回上一页的人没有入口了（浏览器手势仍在页面内无效，这是同一取舍）。
    *
    * 第 3 步为什么是异步的：网页里有没有浮层只有它自己知道（那些浮层是浏览器半区 client.js
    * 施加的），WebView 不提供同步的询问入口。所以这里 evaluateJavascript 问一次，回调里再决定；
@@ -644,7 +648,7 @@ public class MainActivity extends Activity {
     if (webHost != null) webHost.setVisibility(target == webHost ? View.VISIBLE : View.GONE);
   }
 
-  /** 先问网页有没有浮层：有就让它关（这一下返回键就此用掉），没有才继续「网页历史 → 退出」 */
+  /** 先问网页有没有浮层：有就让它关（这一下返回键就此用掉），没有就直接退到后台 */
   private void askWebThenBack() {
     final int id = ++backQueryId;
     final Runnable timeout = () -> settleBack(id, 0);
@@ -668,10 +672,7 @@ public class MainActivity extends Activity {
       closeTopWebLayer();
       return;
     }
-    if (web != null && web.canGoBack()) {
-      web.goBack();
-      return;
-    }
+    // 不走 web.goBack()：手势返回只负责「关掉浮层 → 退到后台」，不把 SPA 的历史当返回栈。
     pushToBack();
   }
 

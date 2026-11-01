@@ -75,6 +75,32 @@ GET /__remote_access__/presence          -> 404   (namespace never proxied)
 `WebSocket` upgrade with a forged cookie answers `401`; with a real cookie (or the
 unlock cookie) it is forwarded and the upstream decides.
 
+## Android shell build
+
+The APK in this fork is built locally from `android/`, not the upstream release.
+
+- Toolchain: JDK 21 (Corretto), Gradle 8.13, Android SDK platform 35, build-tools 36.0.0
+  (already what `app/build.gradle` pins).
+- Behaviour change: the system back gesture never uses WebView history. It closes the
+  in-page overlays (drawer, right panel, settings), then backgrounds the app. Upstream
+  1.4.1 stepped back through page history before backgrounding.
+- Version: `versionCode 17`, `versionName 1.5.0-local.1`.
+- Signing key: `android/dsh-remote-local.jks` with `android/keystore.properties`
+  (both gitignored). This is **not** the upstream key, so Android refuses to install it
+  over the released app — uninstall the old DSH first. Keep the `.jks`: every later
+  build must use the same key to install as an update.
+- Output: `android/app/build/outputs/apk/release/app-release.apk`; a copy is kept at
+  `C:\Workspace\deepseek-harness\dist\dsh-remote-1.5.0-local.1.apk`.
+
+Build command:
+
+```
+$env:JAVA_HOME="$env:USERPROFILE\scoop\apps\corretto21-jdk\current"
+$env:ANDROID_HOME="$env:LOCALAPPDATA\Android\Sdk"
+C:\Workspace\deepseek-harness\tmp\gradle-8.13\bin\gradle.bat -p android assembleRelease --no-daemon
+```
+
+
 ## Verification
 
 ```
