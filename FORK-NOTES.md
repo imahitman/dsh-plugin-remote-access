@@ -87,13 +87,14 @@ The APK in this fork is built locally from `android/`, not the upstream release.
 - `targetSdk 34`, not 35: Android 15 forces edge-to-edge for apps targeting 35, and this
   shell has no inset handling, so the WebView drew under the status bar. Target 34 keeps
   the legacy "system bars reserve space" behaviour. `compileSdk` stays 35.
-- Version: `versionCode 18`, `versionName 1.5.0-local.2`.
+- Version: `versionCode 19`, `versionName 1.5.0-local.3`.
+- Launcher icon: the DeepSeek whale, generated from the desktop app's `resources/icon.png` (1024 px) into every density plus the adaptive foreground.
 - Signing key: `android/dsh-remote-local.jks` with `android/keystore.properties`
   (both gitignored). This is **not** the upstream key, so Android refuses to install the
   first build over the released app — uninstall the old DSH once. Later builds signed
   with the same key install as updates. Keep the `.jks`.
 - Output: `android/app/build/outputs/apk/release/app-release.apk`; a copy is kept at
-  `C:\Workspace\deepseek-harness\dist\dsh-remote-1.5.0-local.2.apk`.
+  `C:\Workspace\deepseek-harness\dist\dsh-remote-1.5.0-local.3.apk`.
 
 Build command:
 
