@@ -254,6 +254,17 @@ public class MainActivity extends Activity {
     hostInput.setSingleLine(true);
     hostInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
     hostInput.setImeOptions(EditorInfo.IME_ACTION_GO);
+    // 键盘上的「前往」就是连接：以前只设了 IME_ACTION_GO 却没有监听器，按了等于没按。
+    hostInput.setOnEditorActionListener((v, actionId, event) -> {
+      if (actionId == EditorInfo.IME_ACTION_GO || actionId == EditorInfo.IME_ACTION_DONE) {
+        android.view.inputmethod.InputMethodManager imm =
+            (android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+        if (imm != null) imm.hideSoftInputFromWindow(hostInput.getWindowToken(), 0);
+        connect(hostInput.getText().toString(), tlsCheck.isChecked());
+        return true;
+      }
+      return false;
+    });
     hostInput.setBackground(rounded(fieldColor, 12, lineColor, 1));
     int hp = dp(12);
     hostInput.setPadding(hp, hp, hp, hp);
