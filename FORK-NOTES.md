@@ -84,13 +84,16 @@ The APK in this fork is built locally from `android/`, not the upstream release.
 - Behaviour change: the system back gesture never uses WebView history. It closes the
   in-page overlays (drawer, right panel, settings), then backgrounds the app. Upstream
   1.4.1 stepped back through page history before backgrounding.
-- Version: `versionCode 17`, `versionName 1.5.0-local.1`.
+- `targetSdk 34`, not 35: Android 15 forces edge-to-edge for apps targeting 35, and this
+  shell has no inset handling, so the WebView drew under the status bar. Target 34 keeps
+  the legacy "system bars reserve space" behaviour. `compileSdk` stays 35.
+- Version: `versionCode 18`, `versionName 1.5.0-local.2`.
 - Signing key: `android/dsh-remote-local.jks` with `android/keystore.properties`
-  (both gitignored). This is **not** the upstream key, so Android refuses to install it
-  over the released app — uninstall the old DSH first. Keep the `.jks`: every later
-  build must use the same key to install as an update.
+  (both gitignored). This is **not** the upstream key, so Android refuses to install the
+  first build over the released app — uninstall the old DSH once. Later builds signed
+  with the same key install as updates. Keep the `.jks`.
 - Output: `android/app/build/outputs/apk/release/app-release.apk`; a copy is kept at
-  `C:\Workspace\deepseek-harness\dist\dsh-remote-1.5.0-local.1.apk`.
+  `C:\Workspace\deepseek-harness\dist\dsh-remote-1.5.0-local.2.apk`.
 
 Build command:
 

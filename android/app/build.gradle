@@ -17,9 +17,12 @@ android {
   defaultConfig {
     applicationId 'dev.dsh.remote'
     minSdk 26
-    targetSdk 35
-    versionCode 17
-    versionName '1.5.0-local.1'
+    // 34, not 35: Android 15 forces edge-to-edge for apps targeting 35, so the WebView
+    // draws under the status bar. This shell has no inset handling (the page does its own
+    // layout), so keep the legacy "system bars reserve space" behaviour.
+    targetSdk 34
+    versionCode 18
+    versionName '1.5.0-local.2'
   }
 
   if (keystoreFile.exists()) {
