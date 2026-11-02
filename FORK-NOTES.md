@@ -150,6 +150,26 @@ node tools/check-dsh-compat.mjs     # needs an unpacked DSH runtime
 matching uses exact integer arithmetic. A tailnet configured with an IPv6 range
 should not rely on this fork until that is rewritten.
 
+## Operational trap: no listener when the tailnet is late (upstream behaviour)
+
+Observed 2026-11-02: config said `enabled: true`, Tailscale was up, DSH was up, and
+nothing listened on `19388`. The status file said `Remote access URL: (not generated
+yet)`.
+
+Cause: `start()` binds only the local interface addresses that fall inside
+`allowCidrs` at that moment. If Tailscale has no address yet when DSH starts (boot
+order, reconnect), the address list is empty and nothing retries when the interface
+appears. Saving the config or remounting the plugin runs `start()` again.
+
+Recovery (no restart of DSH needed):
+
+1. reload the bundle (`plugin_manager` remove + install), or save the settings page;
+2. confirm a listener exists: `Get-NetTCPConnection -State Listen -LocalPort 19388`;
+3. confirm the status file has a URL line again.
+
+A proper fix is a short retry while no listener exists (for example every 30 s), or
+re-running `start()` when the interface set changes. Not implemented.
+
 ## Limits of the fix
 
 - The upstream probe treats only 2xx/3xx as "cookie accepted". That holds for this
