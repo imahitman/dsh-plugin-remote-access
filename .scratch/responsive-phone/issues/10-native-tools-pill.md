@@ -7,9 +7,11 @@ re-opens the current page. The handle must not cover the composer's attach butto
 drawer's cost card, or send with the keyboard open. Ship a rebuilt, version-bumped APK and
 install it on the test device.
 
-**Blocked by:** None (can start immediately).
+**Blocked by:** None.
 
-**Status:** ready-for-agent
+**Status:** implemented — handle built into `MainActivity`; APK `1.5.3-local.1` (versionCode 24)
+compiles. On-device verification is open: the emulator had a debug-signed install, so the
+release APK could not update it, and the reinstall lost the saved server address.
 
 - [ ] At 412 portrait the collapsed handle does not overlap the composer's attach button.
 - [ ] With the drawer open neither the handle nor its expanded capsule covers the cost card.

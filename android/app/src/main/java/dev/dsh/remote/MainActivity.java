@@ -495,35 +495,73 @@ public class MainActivity extends Activity {
     loadHint.setVisibility(View.GONE);
     webHost.addView(loadHint, hintParams);
 
-    // 两个小图标：右上角一枚半透明胶囊，放着会自己淡下去，点一下回来
-    // 两枚小图标：竖着贴在**左侧图标栏下方的空白处**（那一列图标下面是空的；顺手也不挡顶部工具栏、
-    // 右栏把手与输入区）。放着会自己淡下去，点一下回来。
+    // 工具入口：贴在屏幕左缘的一枚细把手，点开才是「设置 / 刷新」两枚图标。
+    // 之前是一整颗浮在左下角，正好压在输入框的加号与抽屉的费用卡上（R-03 / 10 号票）。
+    TextView handle = new TextView(this);
+    handle.setText("\u22ee");
+    handle.setTextSize(18);
+    handle.setGravity(Gravity.CENTER);
+    handle.setTextColor(dark ? 0xB0FFFFFF : 0x99000000);
+    handle.setAlpha(0.55f);
+    handle.setBackground(rounded(dark ? 0x99141821 : 0x99FFFFFF, 8, lineColor, 1));
+    handle.setContentDescription("Tools");
+    FrameLayout.LayoutParams handleParams = new FrameLayout.LayoutParams(dp(14), dp(48));
+    handleParams.gravity = Gravity.CENTER_VERTICAL | Gravity.START;
+    webHost.addView(handle, handleParams);
+
     LinearLayout pill = new LinearLayout(this);
     pill.setOrientation(LinearLayout.VERTICAL);
     pill.setGravity(Gravity.CENTER_HORIZONTAL);
-    pill.setAlpha(0.9f);
+    pill.setAlpha(1f);
     pill.setBackground(rounded(dark ? 0xD9141821 : 0xE6FFFFFF, 20, lineColor, 1));
     int pp = dp(3);
     pill.setPadding(pp, pp, pp, pp);
+    pill.setVisibility(View.GONE);
 
     ImageButton settings = iconButton(android.R.drawable.ic_menu_preferences, "设置");
-    settings.setOnClickListener(v -> showSetup(null));
     pill.addView(settings, new LinearLayout.LayoutParams(dp(34), dp(34)));
 
     ImageButton reload = iconButton(android.R.drawable.ic_popup_sync, "刷新");
-    reload.setOnClickListener(v -> web.reload());
     pill.addView(reload, new LinearLayout.LayoutParams(dp(34), dp(34)));
+
+    // 展开时的透明遮罩：点空白处收起。只在展开时挂上，平时不挡页面。
+    View scrim = new View(this);
+    scrim.setBackgroundColor(0x00000000);
+    scrim.setClickable(true);
+    scrim.setVisibility(View.GONE);
+    webHost.addView(scrim, new FrameLayout.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
     FrameLayout.LayoutParams pillParams = new FrameLayout.LayoutParams(
         ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-    // 左抽屉收起时是一条 56px 宽的图标栏；6dp 让 34dp 的图标略靠左，52dp 把它抬到列表上方
-    pillParams.gravity = Gravity.BOTTOM | Gravity.START;
-    pillParams.leftMargin = dp(6);
-    pillParams.bottomMargin = dp(52);
+    pillParams.gravity = Gravity.CENTER_VERTICAL | Gravity.START;
+    pillParams.leftMargin = dp(4);
     webHost.addView(pill, pillParams);
 
-    pill.postDelayed(() -> pill.animate().alpha(0.3f).setDuration(400), 3500);
-    pill.setOnClickListener(v -> pill.animate().alpha(0.95f).setDuration(150));
+    final Runnable collapse = new Runnable() {
+      @Override
+      public void run() {
+        pill.setVisibility(View.GONE);
+        scrim.setVisibility(View.GONE);
+        handle.setVisibility(View.VISIBLE);
+      }
+    };
+    final Runnable[] autoCollapse = new Runnable[1];
+    final Runnable expand = new Runnable() {
+      @Override
+      public void run() {
+        handle.setVisibility(View.GONE);
+        scrim.setVisibility(View.VISIBLE);
+        pill.setVisibility(View.VISIBLE);
+        if (autoCollapse[0] != null) webHost.removeCallbacks(autoCollapse[0]);
+        autoCollapse[0] = () -> collapse.run();
+        webHost.postDelayed(autoCollapse[0], 5000);
+      }
+    };
+    handle.setOnClickListener(v -> expand.run());
+    scrim.setOnClickListener(v -> collapse.run());
+    settings.setOnClickListener(v -> { collapse.run(); showSetup(null); });
+    reload.setOnClickListener(v -> { collapse.run(); web.reload(); });
 
     progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
     progress.setMax(100);
