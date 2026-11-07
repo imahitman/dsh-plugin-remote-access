@@ -356,12 +356,13 @@ html[data-ra-layout="phone"][data-ra-drawer] [data-ra-sidebar] {
   /*strong*/
   position: absolute !important;
   top: 0 !important; bottom: 0 !important; left: 0 !important; right: auto !important;
-  /* 工作区/会话名往往很长，320px 在 390px 屏上会挤成两行；给到 340px（约 88vw）但右边仍留出可见的正文。
-     这里刻意用普通 px 而不是 min(88vw, 340px)：真机上抽屉这一层只要带上「大模糊阴影 + min() 宽度 + 独立层叠」
-     的组合，整块视图就会停止呈现（DOM 全对、画面不更新，拖一下视图宽度才恢复）——
-     已用声明级开关逐条验证：单独去掉 box-shadow / 宽度里的 min() / z-index 任一条都能恢复。
+  /* 工作区/会话名往往很长，但手机上抽屉要留出可点的正文：
+     固定 280px，在 320px 屏上仍留 40px（12.5%）可见。这里刻意用普通 px 而不是 min(88vw, 340px)：
+     真机上抽屉这一层只要带上「大模糊阴影 + min() 宽度 + 独立层叠」的组合，整块视图就会停止呈现
+     （DOM 全对、画面不更新，拖一下视图宽度才恢复）——已用声明级开关逐条验证：
+     单独去掉 box-shadow / 宽度里的 min() / z-index 任一条都能恢复。
      所以这一层保持「便宜」：普通宽度 + 1px 描边，不要大模糊阴影。 */
-  width: 340px !important;
+  width: 280px !important;
   z-index: 70 !important;
   border-right: 1px solid var(--dsw-alias-border-l3, rgba(127,127,127,0.3)) !important;
   padding-left: env(safe-area-inset-left, 0px) !important;
@@ -518,6 +519,12 @@ html[data-ra-layout="phone"] [data-slot="conversation.composer.bar"] [class*="_t
 html[data-ra-layout="phone"] [data-slot="conversation.composer.bar"] [class*="_primary"] {
   margin-left: auto !important;
   flex: 0 0 auto !important;
+}
+
+/* 顶栏的会话胶囊和下面的标题重复。compact 上只留汉堡与新建（05/R-15）：
+   QoL 的 tab 容器整条隐藏，省下一枚会截断的胶囊；会话切换仍在抽屉里。 */
+html[data-ra-layout="phone"][data-ra-tier="compact"] .astb-tabs-container {
+  display: none !important;
 }
 
 /* 输入框长文本封顶：一条长草稿不该把对话区挤成一条缝（13 号票）。
