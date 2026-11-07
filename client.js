@@ -533,6 +533,20 @@ html[data-ra-layout="phone"][data-ra-tier="compact"] [class*="_crumbs"] {
 html[data-ra-layout="phone"][data-ra-tier="compact"] [data-conversation-tabs] {
   display: none !important;
 }
+/* 320 上动作行放不下（工作区、状态、统计、更多、右栏会挤成一团，最右的按钮被切）。
+   让它横向滚动、子项不收缩：每个按钮保持原宽，最右那颗滑一下就能点到。 */
+html[data-ra-layout="phone"][data-ra-tier="compact"] [class*="_headerActions"] {
+  min-width: 0 !important;
+  flex-wrap: nowrap !important;
+  overflow-x: auto !important;
+  scrollbar-width: none;
+}
+html[data-ra-layout="phone"][data-ra-tier="compact"] [class*="_headerActions"]::-webkit-scrollbar {
+  display: none;
+}
+html[data-ra-layout="phone"][data-ra-tier="compact"] [class*="_headerActions"] > * {
+  flex: 0 0 auto !important;
+}
 
 /* 输入框长文本封顶：一条长草稿不该把对话区挤成一条缝（13 号票）。
    上限取「12 行」与「可视高度 40%」的较小者，超出在框内滚动。 */
