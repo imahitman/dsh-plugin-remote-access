@@ -18,10 +18,11 @@ Evidence (`docs/evidence/2026-11-07/`):
 - `handle-expanded.png` — tap opens the settings/reload capsule beside the handle.
 - `handle-on-unlock-page.png` — handle present on the unlock page.
 - `handle-settings.png` — the wrench opens the shell's server-address page.
-- `handle-reload.png` — the arrow reloads the page (loading screen captured).
+- handle-reload.png — the arrow reloads the page (loading screen captured).
+- handle-drawer-open.png — drawer open: the cost card at the bottom is clear of the handle.
 
 - [x] At 412 portrait the collapsed handle does not overlap the composer's attach button.
-- [ ] With the drawer open neither the handle nor its expanded capsule covers the cost card.
+- [x] With the drawer open neither the handle nor its expanded capsule covers the cost card (`handle-drawer-open.png`).
 - [ ] With the keyboard open the expanded capsule does not cover send.
 - [x] A tap expands the capsule; an outside tap collapses it; settings and reload both work.
 - [ ] On the error page the handle still opens settings.
@@ -29,3 +30,4 @@ Evidence (`docs/evidence/2026-11-07/`):
 
 Note: the handle sits 24 dp from the left edge, outside the system back-gesture inset; at 0 dp
 the edge tap was consumed by the back gesture and the page closed.
+
