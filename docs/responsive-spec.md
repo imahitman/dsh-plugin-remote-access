@@ -155,7 +155,9 @@ names.
   plugin shows no default control; the session control arrives with ticket 11. A default
   control there is misleading and compressed the model label at 412. It must not add a row
   below the composer. Auto is excluded from its menu. [O: 1280, 412]
-- Stats row: see R-02.
+- Stats row: on compact the four-chip dock is hidden and one icon button in the session header
+  actions opens a popover with the four values. Header, not the composer tool row: a button
+  there pushed the model label into its icon state at 412. See R-02.
 - Input height: the text area grows with the text up to `min(8 lines, 40 % of the visual
   viewport)`, then scrolls inside itself; with the keyboard closed the transcript keeps at
   least half the viewport. R-23, ticket 13.
@@ -335,9 +337,10 @@ Severity: **S1** blocks the task, **S2** degrades or misleads, **S3** polish.
 1. **Permission preset — resolved 2026-11-06.** Default stays `workspace-write`. Auto review
    is a per-session choice only: DSH rejects it as a future-session default, so the default
    must name a configured preset.
-2. **Stats row — resolved 2026-11-06.** On compact the four-chip row is hidden and one stats
-   button takes its place in the composer tool row (no extra line); the row returns at
-   medium and wider. The popover carries the four values.
+2. **Stats row — resolved 2026-11-06, placement revised 2026-11-07.** On compact the four-chip
+   row is hidden and one stats button opens a popover with the four values. The button lives in
+   the session header actions, not the composer tool row: a button there collapsed the model
+   label at 412. The row returns at medium and wider.
 3. **Hero rhythm — resolved 2026-11-06.** Keep DSH's centred hero; do not anchor the composer
    to the bottom. R-05 closes as won't-fix for v1.
 4. **Desktop max width — resolved 2026-11-06.** Use the full window width; no reading cap.

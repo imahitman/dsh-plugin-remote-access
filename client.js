@@ -550,6 +550,45 @@ html[data-ra-layout="phone"] [data-ra-permission] {
   opacity: 0.85 !important;
 }
 
+/* 2b. 底部统计（03/R-02）
+   compact 上四颗胶囊整条隐藏，收进工具行的一枚图标；点开的浮层由 startStatsButton 填。 */
+html[data-ra-layout="phone"][data-ra-tier="compact"] [data-composer-dock] { display: none !important; }
+html[data-ra-layout="phone"] [data-ra-stats] {
+  display: inline-grid !important;
+  place-items: center !important;
+  width: 30px !important;
+  height: 30px !important;
+  padding: 0 !important;
+  margin: 0 2px 0 4px !important;
+  flex: 0 0 auto !important;
+  border-radius: 999px !important;
+  border: 1px solid var(--dsw-alias-border-l3, rgba(127, 127, 127, 0.35)) !important;
+  background: transparent !important;
+  color: inherit !important;
+  opacity: 0.85 !important;
+}
+#dsh-ra-stats-pop {
+  position: fixed;
+  z-index: 90;
+  left: 8px;
+  right: 8px;
+  top: auto;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--dsw-alias-bg-elevated, #ffffff);
+  color: var(--dsw-alias-label-primary, #111111);
+  border: 1px solid var(--dsw-alias-border-l3, rgba(127, 127, 127, 0.3));
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.18);
+  font-size: 13px;
+  line-height: 1.5;
+  display: none;
+}
+#dsh-ra-stats-pop[data-open] { display: block; }
+#dsh-ra-stats-pop .dsh-ra-stats-row { padding: 3px 0; }
+#dsh-ra-stats-pop .dsh-ra-stats-row + .dsh-ra-stats-row {
+  border-top: 1px solid var(--dsw-alias-border-l3, rgba(127, 127, 127, 0.18));
+}
+
 /* 3. 正文里的宽东西
    表格、代码块、图片在 411dp 上会顶破正文列；这里让它们自己横向滚动 / 缩放。 */
 html[data-ra-layout="phone"] [data-ra-center] table {
@@ -2030,6 +2069,118 @@ html[data-ra-layout="phone"] [data-ra-center] :where(p, li, h1, h2, h3, h4, h5, 
     }
 
     /**
+     * 底部统计：compact 上四颗胶囊整条隐藏，收进输入区工具行的一枚图标。
+     * 浮层里的文字直接读那四颗胶囊的可见文本 —— 它们还在 DOM 里，只是被 CSS 藏了；
+     * 不去复制 DSH 的状态，也不碰它的弹窗。
+     */
+    function startStatsButton(ctx) {
+      if (typeof document === 'undefined' || typeof window === 'undefined') return () => {};
+      const doc = document;
+      let stopped = false;
+      let button = null;
+      let pop = null;
+      let timer = null;
+
+      const dock = () => doc.querySelector('[data-composer-dock]');
+      const hostRow = () => {
+        // 会话头部比输入区工具行更宽裕：放这里就不会把模型名挤成图标。
+        const header = doc.querySelector('[data-slot="conversation.header"]');
+        if (header) {
+          const actions = header.querySelector('[class*="_headerActions"]');
+          if (actions) return actions;
+          return header.querySelector('header') || header;
+        }
+        const composer = doc.querySelector('[data-slot="conversation.composer.bar"]');
+        return composer ? composer.querySelector('[class*="_tools"]') : null;
+      };
+      const rowsFromDock = () => {
+        const node = dock();
+        if (!node) return [];
+        return [...node.querySelectorAll('button')]
+          .map((b) => (b.textContent || '').replace(/\s+/g, ' ').replace(/\s*·\s*/g, ' · ').trim())
+          .filter(Boolean);
+      };
+
+      const close = () => { if (pop) pop.removeAttribute('data-open'); };
+
+      const open = () => {
+        if (!pop) {
+          pop = doc.createElement('div');
+          pop.id = 'dsh-ra-stats-pop';
+          pop.setAttribute('role', 'dialog');
+          pop.setAttribute('aria-label', 'Session statistics');
+          doc.body.appendChild(pop);
+        }
+        const rows = rowsFromDock();
+        if (rows.length === 0) { close(); return; }
+        pop.textContent = '';
+        for (const line of rows) {
+          const row = doc.createElement('div');
+          row.className = 'dsh-ra-stats-row';
+          row.textContent = line;
+          pop.appendChild(row);
+        }
+        pop.setAttribute('data-open', '');
+        pop.style.bottom = '84px';
+      };
+
+      const onDocPointer = (event) => {
+        if (!pop || !pop.hasAttribute('data-open')) return;
+        if (pop.contains(event.target)) return;
+        if (button && button.contains(event.target)) return;
+        close();
+      };
+      const onKey = (event) => { if (event.key === 'Escape') close(); };
+
+      const remove = () => {
+        close();
+        try { button?.remove(); } catch { /* 忽略 */ }
+        button = null;
+      };
+
+      const ensure = () => {
+        if (stopped) return;
+        const phone = doc.documentElement.getAttribute('data-ra-layout') === 'phone';
+        if (!phone) { remove(); return; }
+        const host = hostRow();
+        if (!host || !dock()) { remove(); return; }
+        if (!button) {
+          button = doc.createElement('button');
+          button.type = 'button';
+          button.setAttribute('data-ra-stats', '');
+          button.setAttribute('aria-label', 'Session statistics');
+          button.title = 'Session statistics';
+          button.innerHTML = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M3 13V8"/><path d="M8 13V4"/><path d="M13 13V10"/></svg>';
+          button.addEventListener('click', (event) => {
+            event.preventDefault();
+            if (pop && pop.hasAttribute('data-open')) close();
+            else open();
+          });
+          doc.addEventListener('pointerdown', onDocPointer, true);
+          doc.addEventListener('keydown', onKey);
+        }
+        if (button.parentElement !== host) host.appendChild(button);
+      };
+
+      ensure();
+      timer = window.setInterval(ensure, 1500);
+      const onVisible = () => { if (doc.visibilityState === 'visible') ensure(); };
+      doc.addEventListener('visibilitychange', onVisible);
+
+      return () => {
+        stopped = true;
+        if (timer) window.clearInterval(timer);
+        doc.removeEventListener('visibilitychange', onVisible);
+        doc.removeEventListener('pointerdown', onDocPointer, true);
+        doc.removeEventListener('keydown', onKey);
+        close();
+        try { pop?.remove(); } catch { /* 忽略 */ }
+        pop = null;
+        remove();
+      };
+    }
+
+    /**
      * 「UI 设置」控制器：只把**外观 / 字号**投影到远程页面的本页 DOM。
      * 另外三项在 DSH 0.2.1 上只提供「写宿主设置」的入口，而本插件不写任何别的配置，
      * 所以它们跟随电脑设置（设置页状态行会写明）。
@@ -2095,9 +2246,10 @@ html[data-ra-layout="phone"] [data-ra-center] :where(p, li, h1, h2, h3, h4, h5, 
         const stopPresence = startPresenceReporter(ctx);
         // 输入区的「默认权限」胶囊：新会话没有会话投影时也能先定写权限
         const stopChip = startPermissionChip(ctx);
+        const stopStats = startStatsButton(ctx);
         try {
           if (typeof ctx.effect === 'function') ctx.effect(() => stopLayout);
-          if (typeof ctx.effect === 'function') ctx.effect(() => () => { stopLayout(); stopUi(); stopPresence(); stopChip(); });
+          if (typeof ctx.effect === 'function') ctx.effect(() => () => { stopLayout(); stopUi(); stopPresence(); stopChip(); stopStats(); });
         } catch { /* 忽略 */ }
 
         function Panel() {
