@@ -1,0 +1,1 @@
+Reply with only a 6-column markdown table with 2 rows, then a fenced code block containing one 120-character JavaScript line. No prose.

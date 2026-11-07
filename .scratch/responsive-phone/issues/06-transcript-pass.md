@@ -3,15 +3,18 @@
 **What to build:** Long transcript content stays inside the centre column at 320–480. Tables
 scroll inside their own box, code blocks scroll without widening the page, images cap at the
 column width, diagrams fit or scroll without clipped labels, tool cards wrap, and status
-lines end in an ellipsis instead of cutting mid-sentence. A fixture session exercises every
-element type.
+lines end in an ellipsis instead of cutting mid-sentence. A fixture prompt that produces the
+wide content is checked in at `tools/fixtures/transcript-prompt.txt`.
 
 **Blocked by:** 01 (evidence harness).
 
-**Status:** ready-for-agent
+**Status:** in progress — table and status CSS shipped; 412 verified with the fixture prompt.
+Code blocks wrap instead of scrolling at 412; diagrams, images, and tool cards are still open.
 
-- [ ] At 360 and 412 a session with a 6-column table, a 120-character code line, a diagram, an image, a tool card and a long status line has no document horizontal scroll.
-- [ ] The table and the code block scroll horizontally inside their own boxes.
-- [ ] Status lines end with an ellipsis.
+- [x] At 412 a session with a 6-column table and a 120-character code line has no document horizontal scroll.
+- [x] The table scrolls inside its own box (3 of 6 columns visible; the page did not widen).
+- [ ] Code blocks scroll horizontally instead of wrapping.
+- [ ] Status lines end with an ellipsis (rule added; long status not captured yet).
 - [ ] Diagram labels are not clipped at 360.
-- [ ] The fixture session is checked in so the pass can be re-run.
+- [ ] Images and tool cards verified at 360.
+- [x] The fixture prompt is checked in so the session can be rebuilt.

@@ -552,6 +552,11 @@ html[data-ra-layout="phone"] [data-ra-permission] {
 
 /* 2a. 会话权限：官方 picker 在会话里本来就有；窄屏的容器查询只藏标签，不该整颗消失。
    这里把它钉成图标按钮，留在左侧工具行，和加号同一行。 */
+html[data-ra-layout="phone"] [class*="_modes"] { flex: 0 0 auto !important; }
+html[data-ra-layout="phone"] [data-slot="conversation.input.permission"] > span {
+  display: inline-flex !important;
+  flex: 0 0 auto !important;
+}
 html[data-ra-layout="phone"] [data-slot="conversation.input.permission"] .dlU_AG_trigger {
   display: inline-flex !important;
   max-width: 40px !important;
@@ -617,6 +622,20 @@ html[data-ra-layout="phone"] [data-ra-center] :where(img, video, svg) {
 }
 html[data-ra-layout="phone"] [data-ra-center] :where(p, li, h1, h2, h3, h4, h5, h6, td, th) {
   overflow-wrap: break-word !important;
+}
+
+/* 状态行：长句子用省略号收尾，不要在半句处硬切（06/R-16）。
+   DSH 把「Completed in 1s / Analyzing …」放在这枚按钮里。 */
+html[data-ra-layout="phone"] [class*="_4AI11G_root"] {
+  max-width: 100% !important;
+  min-width: 0 !important;
+}
+html[data-ra-layout="phone"] [class*="_4AI11G_label"] {
+  display: block !important;
+  max-width: 100% !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+  white-space: nowrap !important;
 }
 `;
 
