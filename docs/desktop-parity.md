@@ -1,0 +1,22 @@
+# Desktop parity
+
+The phone CSS must never reach a desktop page. Two guards enforce that:
+
+1. **Runtime** — `startLayoutController` returns a no-op for loopback pages and only injects
+   `PHONE_CSS` when `data-ra-layout="phone"`.
+2. **Static** — `node tools/check-phone-css-scope.mjs` parses the `PHONE_CSS` template and fails
+   when any selector is not scoped to `html[data-ra-layout="phone"]`. The only exceptions are
+   nodes the plugin creates solely in phone mode: `#dsh-ra-stats-pop` and `#dsh-ra-scrim`.
+
+Run the static check after touching `client.js`:
+
+```
+node tools/check-phone-css-scope.mjs [client.js]
+```
+
+Exit codes: `0` every selector is scoped or phone-only, `1` a leak was found (the offending
+selectors are printed), `2` the stylesheet could not be parsed.
+
+A browser screenshot diff was rejected as the primary guard: the pages carry dynamic times and
+token counts, so a pixel comparison drifts for reasons unrelated to the phone CSS. The four
+required cells in `AGENTS.md` remain the visual complement.

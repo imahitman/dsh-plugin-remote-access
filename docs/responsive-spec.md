@@ -344,7 +344,8 @@ Severity: **S1** blocks the task, **S2** degrades or misleads, **S3** polish.
 3. **Hero rhythm — resolved 2026-11-06.** Keep DSH's centred hero; do not anchor the composer
    to the bottom. R-05 closes as won't-fix for v1.
 4. **Desktop max width — resolved 2026-11-06.** Use the full window width; no reading cap.
-   R-08 closes as won't-fix.
+   R-08 closes as won't-fix. Guard: `tools/check-phone-css-scope.mjs` proves the phone CSS
+   selectors stay scoped; see `docs/desktop-parity.md`.
 5. **Settings nav — resolved 2026-11-06.** Keep the horizontal scroll strip and add a
    right-edge fade. No wrap and no mobile redesign for v1. R-04 closes.
 6. **Testing contract — resolved 2026-11-06.** Four cells (desktop/mobile × new/existing)
