@@ -9,23 +9,23 @@ install it on the test device.
 
 **Blocked by:** None.
 
-**Status:** in progress — `1.5.5-local.1` (versionCode 26). Collapsed and expanded states are
-verified on the emulator; dismissal, settings, reload, drawer, and error-page checks are open
-because another process on the shared emulator keeps taking the foreground mid-interaction.
+**Status:** in progress — `1.5.6-local.1` (versionCode 27). Collapsed, expanded, settings, and
+reload are verified on the emulator. Drawer, keyboard, and error-page checks remain.
 
 Evidence (`docs/evidence/2026-11-07/`):
 
 - `handle-collapsed.png` — 14×48 dp handle, 24 dp in from the edge; composer untouched.
 - `handle-expanded.png` — tap opens the settings/reload capsule beside the handle.
 - `handle-on-unlock-page.png` — handle present on the unlock page.
+- `handle-settings.png` — the wrench opens the shell's server-address page.
+- `handle-reload.png` — the arrow reloads the page (loading screen captured).
 
 - [x] At 412 portrait the collapsed handle does not overlap the composer's attach button.
 - [ ] With the drawer open neither the handle nor its expanded capsule covers the cost card.
 - [ ] With the keyboard open the expanded capsule does not cover send.
-- [x] A tap expands the capsule.
-- [ ] An outside tap collapses it; settings and reload both work (interrupted by app switching).
+- [x] A tap expands the capsule; an outside tap collapses it; settings and reload both work.
 - [ ] On the error page the handle still opens settings.
-- [x] The APK is rebuilt, installed on the emulator, and its collapsed + expanded screenshots filed.
+- [x] The APK is rebuilt, installed on the emulator, and its screenshots filed.
 
 Note: the handle sits 24 dp from the left edge, outside the system back-gesture inset; at 0 dp
 the edge tap was consumed by the back gesture and the page closed.
