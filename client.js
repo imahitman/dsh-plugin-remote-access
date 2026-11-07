@@ -435,12 +435,11 @@ html[data-ra-layout="phone"] [data-ra-settings-nav] {
   padding: 10px 12px 8px !important;
 }
 html[data-ra-layout="phone"] [data-ra-settings-nav] [class*="_navList"] {
-  flex-direction: row !important; overflow-x: auto !important; overflow-y: hidden !important;
+  /* 横向滚动条在手机上不吃触摸（真机两次滑动都不动），改成换行：每个页签都能点到，
+     不需要先滑到它。多占一行比「最后一个页签永远够不着」好（07 号票）。 */
+  flex-direction: row !important; flex-wrap: wrap !important;
+  overflow: visible !important;
   gap: 6px !important; scrollbar-width: none;
-  /* 右边留出一点空，再加一层淡出：被截断的页签读起来是「还有」，而不是「坏了」（04/R-04） */
-  padding-right: 14px !important;
-  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 14px), transparent);
-  mask-image: linear-gradient(to right, #000 calc(100% - 14px), transparent);
 }
 html[data-ra-layout="phone"] [data-ra-settings-nav] [class*="_navList"]::-webkit-scrollbar { display: none; }
 html[data-ra-layout="phone"] [data-ra-settings-nav] [class*="_navCell"] {

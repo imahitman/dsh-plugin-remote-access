@@ -7,16 +7,12 @@ while the keyboard is open.
 
 **Blocked by:** 01 (evidence harness).
 
-**Status:** in progress — captured at 411 on the emulator (`settings-411.png`,
-`settings-411-swiped.png`). The fade is visible, but two swipes on the nav did not move it:
-"Built-in plugins" stays clipped at the right edge, so the last tabs are not reachable by
-scrolling. The nav rules (`overflow-x: auto`, mask) are applied, so the scroll is not taking
-touch. Open: fix the nav scroll, then the 320 decision (the header action row also overflows
-at 320; the ticket 05 report has the detail).
+**Status:** in progress — the horizontal scroll never took touch, so the nav now wraps instead
+(`flex-wrap: wrap`): every tab is on screen without a swipe. That is the fix; the capture is
+pending because the emulator kept showing another app's surface under our handle.
 
-- [ ] At 320 every navigation tab is reachable by scrolling; the right edge fades rather than cutting a label hard.
-- [x] The right edge fades rather than cutting a label hard (visible at 411).
-- [ ] The nav actually scrolls to the last tab (swiped twice at 411; no movement).
+- [ ] The navigation shows every tab without a swipe (wrapping), at 411 and at 320.
+- [x] The right edge fades rather than cutting a label hard (old scroll layout, captured at 411).
 - [ ] Every setting row is editable and the content area has no horizontal scroll.
 - [ ] Text inputs use at least 16 px.
 - [ ] With the keyboard open the panel scrolls and the focused field stays visible.
