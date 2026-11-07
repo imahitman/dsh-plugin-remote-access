@@ -615,6 +615,11 @@ html[data-ra-layout="phone"] [data-ra-center] table {
 html[data-ra-layout="phone"] [data-ra-center] pre {
   max-width: 100% !important;
   overflow-x: auto !important;
+  /* 代码块横向滚动，而不是把 120 字符的一行折成三行（06 号票） */
+  white-space: pre !important;
+}
+html[data-ra-layout="phone"] [data-ra-center] pre code {
+  white-space: pre !important;
 }
 html[data-ra-layout="phone"] [data-ra-center] :where(img, video, svg) {
   max-width: 100% !important;
@@ -625,10 +630,16 @@ html[data-ra-layout="phone"] [data-ra-center] :where(p, li, h1, h2, h3, h4, h5, 
 }
 
 /* 状态行：长句子用省略号收尾，不要在半句处硬切（06/R-16）。
-   DSH 把「Completed in 1s / Analyzing …」放在这枚按钮里。 */
+   DSH 把「Completed in 1s / Analyzing …」放在这枚按钮里；外层 flow item 也必须能收窄，
+   否则按钮会按内容撑宽，省略号根本没有机会出现。 */
+html[data-ra-layout="phone"] [data-chat-flow-kind="turn-process"] {
+  max-width: 100% !important;
+  min-width: 0 !important;
+}
 html[data-ra-layout="phone"] [class*="_4AI11G_root"] {
   max-width: 100% !important;
   min-width: 0 !important;
+  overflow: hidden !important;
 }
 html[data-ra-layout="phone"] [class*="_4AI11G_label"] {
   display: block !important;

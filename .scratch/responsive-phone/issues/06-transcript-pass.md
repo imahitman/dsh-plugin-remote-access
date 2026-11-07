@@ -9,12 +9,13 @@ wide content is checked in at `tools/fixtures/transcript-prompt.txt`.
 **Blocked by:** 01 (evidence harness).
 
 **Status:** in progress — table and status CSS shipped; 412 verified with the fixture prompt.
-Code blocks wrap instead of scrolling at 412; diagrams, images, and tool cards are still open.
+Code blocks now force a single line with their own horizontal scroll. Status containment was
+tightened (the turn-process flow item and button can shrink). Both await a capture.
 
 - [x] At 412 a session with a 6-column table and a 120-character code line has no document horizontal scroll.
 - [x] The table scrolls inside its own box (3 of 6 columns visible; the page did not widen).
-- [ ] Code blocks scroll horizontally instead of wrapping.
-- [ ] Status lines end with an ellipsis (rule added; long status not captured yet).
+- [ ] Code blocks scroll horizontally instead of wrapping (CSS forces `white-space: pre` and `overflow-x: auto`; not captured yet).
+- [ ] Status lines end with an ellipsis (flow item + button + label can now shrink; not captured with a long status).
 - [ ] Diagram labels are not clipped at 360.
 - [ ] Images and tool cards verified at 360.
 - [x] The fixture prompt is checked in so the session can be rebuilt.
