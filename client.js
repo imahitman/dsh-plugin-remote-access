@@ -1846,6 +1846,59 @@ html[data-ra-layout="phone"] [class*="_4AI11G_label"] {
      *
      * 端点不存在（老宿主）或未授权时，胶囊自动不出现。
      */
+    /**
+     * Geometry audit (ticket 01): open the remote page with `?ra=audit`, wait for the layout,
+     * and the page posts its own DOM rects + scroll widths to the host, which writes one JSON
+     * file per run. No console, no desktop browser, no credentials.
+     */
+    function startPageAudit() {
+      try {
+        const url = new URL(window.location.href);
+        if (url.searchParams.get('ra') !== 'audit') return;
+        setTimeout(() => {
+          try {
+            const nodes = [];
+            for (const el of document.querySelectorAll('body *')) {
+              if (nodes.length >= 800) break;
+              const r = el.getBoundingClientRect();
+              if (r.width <= 0 || r.height <= 0) continue;
+              const cs = getComputedStyle(el);
+              if (cs.visibility === 'hidden') continue;
+              const cls = typeof el.className === 'string' ? el.className.trim().split(/\s+/).slice(0, 2).join('.') : '';
+              const slot = el.getAttribute('data-slot');
+              nodes.push({
+                selector: el.tagName.toLowerCase()
+                  + (el.id ? `#${el.id}` : '')
+                  + (slot ? `[data-slot="${slot}"]` : '')
+                  + (cls ? `.${cls}` : ''),
+                rect: { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height) },
+                scrollWidth: el.scrollWidth,
+                clientWidth: el.clientWidth,
+                overflowX: cs.overflowX,
+              });
+            }
+            const payload = {
+              url: location.pathname,
+              mode: document.documentElement.getAttribute('data-ra-layout'),
+              tier: document.documentElement.getAttribute('data-ra-tier'),
+              innerWidth: window.innerWidth,
+              innerHeight: window.innerHeight,
+              scrollWidth: document.scrollingElement ? document.scrollingElement.scrollWidth : 0,
+              at: new Date().toISOString(),
+              nodes,
+            };
+            fetch('/__remote_access__/audit', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify(payload),
+            }).then((res) => res.json()).then((json) => {
+              try { console.info('DSH audit saved', json?.file || json); } catch { /* 忽略 */ }
+            }).catch(() => { /* 审计失败不影响页面 */ });
+          } catch { /* 采集失败不影响页面 */ }
+        }, 1500);
+      } catch { /* 没有 window.location 就不跑 */ }
+    }
+
     function startPermissionChip(ctx) {
       if (typeof document === 'undefined' || typeof window === 'undefined') return () => {};
       const path = '/__remote_access__/permission';
@@ -2274,6 +2327,8 @@ html[data-ra-layout="phone"] [class*="_4AI11G_label"] {
         const stopUi = startUiSettingsController(ctx, store);
         // 反过来：只有本机页面才上报窗口可见性（安卓外壳靠它决定要不要弹通知）
         const stopPresence = startPresenceReporter(ctx);
+        // 手机几何审计：URL 带 ?ra=audit 时采一次
+        try { if (ctx?.remote?.$host?.isLoopback === false) startPageAudit(); } catch { /* 忽略 */ }
         // 输入区的「默认权限」胶囊：新会话没有会话投影时也能先定写权限
         const stopChip = startPermissionChip(ctx);
         const stopStats = startStatsButton(ctx);

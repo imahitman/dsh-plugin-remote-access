@@ -427,6 +427,8 @@ const CONFIG_PATH = '/__remote_access__/config';
  * choose one; this endpoint lets a small chip in the composer set the deployment default.
  */
 const PERMISSION_PATH = '/__remote_access__/permission';
+/** Geometry audit: the phone page posts its own DOM rects here (ticket 01). */
+const AUDIT_PATH = '/__remote_access__/audit';
 /** 本插件自己的命名空间前缀：落在这里的请求绝不能转发给上游 */
 const PLUGIN_PREFIX = '/__remote_access__';
 
@@ -1501,6 +1503,22 @@ function startProxy(addr, cfg, up, note, onListening, gate, choice, cacheStats, 
         return;
       }
       await opts.permission(req, res);
+      return;
+    }
+
+    // Geometry audit: the phone page posts its own DOM rects here, so a capture needs no
+    // desktop browser and no console (ticket 01).
+    if (pathname === AUDIT_PATH) {
+      if (!(await gate.authorizeStrict(req))) {
+        res.writeHead(401, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+        res.end(JSON.stringify({ ok: false, error: 'unauthorized' }));
+        return;
+      }
+      if (typeof opts.audit !== 'function') {
+        deny(res, 404, '404 not found\n');
+        return;
+      }
+      await opts.audit(req, res);
       return;
     }
 
@@ -2802,6 +2820,47 @@ export function apply(ctx) {
    * `permission.defaultPreset` through the Host settings service; the composer chip in
    * `client.js` calls it.
    */
+  /**
+   * Geometry audit sink (ticket 01). The remote page collects its own DOM rects when opened
+   * with `?ra=audit` and posts them here; one JSON file per run under
+   * `<DSH_HOME>/remote-access-audit/`. No credentials are stored: the payload is layout only.
+   */
+  async function handleAudit(req, res) {
+    const send = (code, body) => {
+      try {
+        res.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+        res.end(JSON.stringify(body));
+      } catch { try { res.destroy(); } catch { /* already gone */ } }
+    };
+    if (req.method !== 'POST') { send(405, { ok: false, error: 'method not allowed' }); return; }
+    let size = 0;
+    const chunks = [];
+    try {
+      for await (const chunk of req) {
+        size += chunk.length;
+        if (size > 2_000_000) { send(413, { ok: false, error: 'payload too large' }); req.destroy(); return; }
+        chunks.push(chunk);
+      }
+    } catch { return; }
+    let data;
+    try {
+      data = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    } catch {
+      send(400, { ok: false, error: 'body is not JSON' });
+      return;
+    }
+    try {
+      const dir = path.join(dshHomeOf(), 'remote-access-audit');
+      fs.mkdirSync(dir, { recursive: true });
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+      const file = path.join(dir, `audit-${stamp}.json`);
+      fs.writeFileSync(file, JSON.stringify(data, null, 2));
+      send(200, { ok: true, file });
+    } catch (err) {
+      send(500, { ok: false, error: String(err?.message || err) });
+    }
+  }
+
   async function handlePermission(req, res) {
     const send = (code, body) => {
       try {
@@ -3147,6 +3206,7 @@ export function apply(ctx) {
               port: wantPort,
               config: handleConfig,
               permission: handlePermission,
+              audit: handleAudit,
               onError: (err) => {
                 note('error', `Failed to listen on ${addr}: ${err?.message}`);
                 // 只对「端口被占用」退让一次：换一个空闲端口继续服务，而不是整个远程入口都打不开。
