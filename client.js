@@ -624,8 +624,8 @@ html[data-ra-layout="phone"] [data-ra-stats] {
   top: auto;
   padding: 10px 12px;
   border-radius: 12px;
-  background: var(--dsw-alias-bg-elevated, #ffffff);
-  color: var(--dsw-alias-label-primary, #111111);
+  background: var(--dsw-alias-bg-layer-2, #2c2c2e);
+  color: var(--dsw-alias-label-primary, #f9fafb);
   border: 1px solid var(--dsw-alias-border-l3, rgba(127, 127, 127, 0.3));
   box-shadow: 0 8px 28px rgba(0, 0, 0, 0.18);
   font-size: 13px;
@@ -2249,6 +2249,20 @@ html[data-ra-layout="phone"] [class*="_4AI11G_label"] {
         }
         pop.setAttribute('data-open', '');
         pop.style.bottom = '84px';
+        // 浮层挂在 body 上，而主题变量定义在页面子树里 —— 之前是白底白字，框是空的。
+        // 从按钮（在主题里）读一次解析后的颜色，写到内联样式上。
+        try {
+          if (button) {
+            const cs = getComputedStyle(button);
+            const layer2 = (cs.getPropertyValue('--dsw-alias-bg-layer-2') || '').trim();
+            const layer1 = (cs.getPropertyValue('--dsw-alias-bg-layer-1') || '').trim();
+            const fg = (cs.getPropertyValue('--dsw-alias-label-primary') || '').trim();
+            // `--dsw-alias-bg-elevated` 在这个版本里没有定义，曾回退成白底白字。
+            const bg = layer2 || layer1;
+            if (bg) pop.style.background = bg;
+            if (fg) pop.style.color = fg;
+          }
+        } catch { /* 忽略 */ }
       };
 
       const onDocPointer = (event) => {
