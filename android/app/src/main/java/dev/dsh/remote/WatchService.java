@@ -275,7 +275,7 @@ public class WatchService extends Service {
   }
 
   private static PollFailure unreachable(String why, Throwable cause) {
-    return new PollFailure(0, "连不上电脑上的 DSH，正在重试…", true, cause == null ? new Exception(why) : cause);
+    return new PollFailure(0, "Can't reach DSH on the desktop, retrying…", true, cause == null ? new Exception(why) : cause);
   }
 
   private void loop() {
@@ -293,7 +293,7 @@ public class WatchService extends Service {
         if (!running) return;
         PollFailure failure = err instanceof PollFailure
             ? (PollFailure) err
-            : new PollFailure(0, "读取电脑上的插件状态失败，正在重试…", true, err);
+            : new PollFailure(0, "Could not read the plugin status, retrying…", true, err);
         failures += 1;
         Log.w(TAG, "轮询失败（第 " + failures + " 次，status=" + failure.status + "）: " + err);
         updateOngoing(failure.hint);
@@ -329,13 +329,13 @@ public class WatchService extends Service {
     try {
       conn = (HttpURLConnection) new URL(base + "/__remote_access__/notify" + query).openConnection();
     } catch (Exception err) {
-      throw unreachable("地址不对: " + base, err);
+      throw unreachable("Bad address: " + base, err);
     }
     try {
       try {
         conn.setRequestMethod("GET");
       } catch (Exception err) {
-        throw unreachable("请求方法没设上", err);
+        throw unreachable("Request method is not set", err);
       }
       conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
       conn.setReadTimeout(READ_TIMEOUT_MS);
@@ -348,29 +348,29 @@ public class WatchService extends Service {
       try {
         code = conn.getResponseCode();
       } catch (Exception err) {
-        throw unreachable("请求失败", err);
+        throw unreachable("Request failed", err);
       }
       if (code == 404) {
-        throw new PollFailure(404, "电脑上的插件版本太旧（没有通知接口），去电脑上更新它", false, null);
+        throw new PollFailure(404, "The desktop plugin is too old (no notification endpoint). Update it on the computer.", false, null);
       }
       if (code == 401 || code == 403) {
-        throw new PollFailure(code, "登录凭据已过期：打开 App 重新输一次访问密码", false, null);
+        throw new PollFailure(code, "The login expired. Open the app and enter the access code again.", false, null);
       }
       if (code != 200) {
-        throw new PollFailure(code, "电脑上的插件回了 HTTP " + code + "，正在重试…", true, null);
+        throw new PollFailure(code, "The plugin answered HTTP " + code + ", retrying…", true, null);
       }
       String text;
       try {
         text = readBody(conn.getInputStream());
       } catch (Exception err) {
-        throw unreachable("读响应失败", err);
+        throw unreachable("Reading the response failed", err);
       }
       JSONObject json;
       try {
         json = new JSONObject(text);
       } catch (Exception err) {
         // 端点答的不是 JSON：多半是上游那张 SPA 页面（插件太旧，请求被转给了 DSH 自己）
-        throw new PollFailure(code, "电脑上的插件没有通知接口（返回的不是 JSON），去更新它", false, err);
+        throw new PollFailure(code, "The desktop plugin has no notification endpoint (it did not return JSON). Update it.", false, err);
       }
       if (json.optBoolean("ok", false)) lastRev = json.optInt("rev", lastRev);
       return json;
@@ -466,10 +466,10 @@ public class WatchService extends Service {
    */
   private String alertBlockedHint() {
     try {
-      if (!notificationsEnabled()) return "手机没给 DSH 通知权限，弹不出来 —— 点这条去打开";
+      if (!notificationsEnabled()) return "DSH does not have notification permission, so nothing can pop up. Tap to open settings.";
       int importance = choiceChannelImportance();
       if (importance > 0 && importance < NotificationManager.IMPORTANCE_HIGH) {
-        return "「模型提问」通道重要性被调低了（现在 " + importance + "），横幅弹不出来 —— 点这条去改";
+        return "The \"Waiting for you\" channel importance is lowered (now " + importance + "). Banners do not show. Tap to change it.";
       }
     } catch (Throwable ignored) {
       // 查不出来就不说
@@ -480,10 +480,10 @@ public class WatchService extends Service {
   /** 「任务结束」通道那一份同样的自检（两个通道各管各的，谁被调低都不会连累另一个） */
   private String finishBlockedHint() {
     try {
-      if (!notificationsEnabled()) return "手机没给 DSH 通知权限，弹不出来 —— 点这条去打开";
+      if (!notificationsEnabled()) return "DSH does not have notification permission, so nothing can pop up. Tap to open settings.";
       int importance = finishChannelImportance();
       if (importance > 0 && importance < NotificationManager.IMPORTANCE_HIGH) {
-        return "「任务结束」通道重要性被调低了（现在 " + importance + "），横幅弹不出来 —— 点这条去改";
+        return "The \"Task finished\" channel importance is lowered (now " + importance + "). Banners do not show. Tap to change it.";
       }
     } catch (Throwable ignored) {
       // 查不出来就不说
@@ -816,12 +816,12 @@ public class WatchService extends Service {
    * 厂商那层开关（小米的「悬浮通知 / 横幅通知」、后台弹出界面）就在那一页里，用户找起来最快。
    */
   private Notification.Action channelSettingsAction() {
-    return settingsAction(CHANNEL_CHOICE, "去开启横幅");
+    return settingsAction(CHANNEL_CHOICE, "Enable banners");
   }
 
   /** 「任务结束」通道那一份同样的入口 */
   private Notification.Action finishSettingsAction() {
-    return settingsAction(CHANNEL_FINISH, "去开启横幅");
+    return settingsAction(CHANNEL_FINISH, "Enable banners");
   }
 
   private Notification.Action settingsAction(String channelId, String label) {
