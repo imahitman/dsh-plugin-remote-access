@@ -523,9 +523,14 @@ html[data-ra-layout="phone"] [data-slot="conversation.composer.bar"] [class*="_p
   flex: 0 0 auto !important;
 }
 
-/* 顶栏的会话胶囊和下面的标题重复。compact 上只留汉堡与新建（05/R-15）：
-   QoL 的 tab 容器整条隐藏，省下一枚会截断的胶囊；会话切换仍在抽屉里。 */
-html[data-ra-layout="phone"][data-ra-tier="compact"] .astb-tabs-container {
+/* 顶栏：保留会话页签，去掉标题文字与 Chat/Trajectory 那一行（2026-11-07 决定）。
+   标题和页签说的是同一件事；Chat/Trajectory 这一行在手机上用得少。
+   隐藏 [data-conversation-tabs] 后，DSH 自己的 :not(:has(...)) 规则会把 header 的
+   min-height 从 76px 收回，只剩动作行（工作区、更多、右栏、统计）。 */
+html[data-ra-layout="phone"][data-ra-tier="compact"] [class*="_crumbs"] {
+  display: none !important;
+}
+html[data-ra-layout="phone"][data-ra-tier="compact"] [data-conversation-tabs] {
   display: none !important;
 }
 

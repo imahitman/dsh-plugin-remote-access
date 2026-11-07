@@ -1,24 +1,23 @@
-# 05: Phone shell: drawer and one title row
+# 05: Phone shell: drawer and compact chrome
 
 **What to build:** At 320–480 the drawer is a fixed 280 px — at 320 that leaves 40 px (12.5 %)
 visible behind it. Every row stays on one line with an ellipsis, and open/close works from the
-scrim, the hamburger and Escape. The top chrome shows one session title instead of two:
-today the tab chip in the top bar and the header title below it show the same session name.
-On compact the duplicate tab chip is hidden, while the header title and its actions stay.
-Hamburger and new-session remain reachable.
+scrim, the hamburger and Escape.
 
-Why the tab chip and not the header title: the header title is the authoritative one and
-ellipsizes cleanly, while the tab chip cuts mid-word and carries a close button that is easy
-to hit by accident. Session switching stays available in the drawer; tab switching is a
-desktop affordance. If phone tab switching turns out to matter more, swap the choice: keep
-the chip and hide only the header title text, keeping its action cluster.
+Compact chrome is one decision (2026-11-07, revised): keep the session tabs, hide the header
+title text, and hide the Chat/Trajectory row. The title and the tabs say the same thing, and
+the tab chips switch sessions directly. DSH collapses the header's 76 px min-height when its
+tabs row is gone, so the header reduces to its action row (workspace, more, panel, stats).
+Trajectory is not reachable on the phone after this; that is accepted.
 
 **Blocked by:** 01 (evidence harness).
 
-**Status:** ready-for-agent
+**Status:** in progress — chrome verified on the emulator (411 CSS). The 320 drawer checks are
+open.
 
 - [ ] At 320 the open drawer leaves at least 12% of the viewport visible behind it.
 - [ ] Every drawer row is one line, ellipsizes its title, and is at least 44 px high.
 - [ ] Open and close work from the scrim, the hamburger and Escape; the scrim covers the page.
-- [ ] Only one session title is visible at 360 and 412.
-- [ ] Hiding the duplicate title does not break the hamburger or new-session actions.
+- [x] Session tabs stay visible on compact; the header title text is hidden.
+- [x] The Chat/Trajectory row is hidden; the header collapses to its action row.
+- [x] The hamburger and new-session actions still work.

@@ -221,6 +221,10 @@ Alternatives kept for reference: (B) move the trigger node with a reconciliation
 | 200 % text zoom | required | required | required | stock |
 | Dark and light theme | required | required | required | stock |
 
+Compact chrome (2026-11-07): the session tabs stay, the header title text is hidden, and the
+Chat/Trajectory row is hidden. The header collapses to its action row. Trajectory is not
+reachable on the phone.
+
 ## 7. Acceptance checks
 
 Run every check at each tested width in §8 unless marked otherwise.
