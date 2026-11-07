@@ -7,18 +7,20 @@ shrinking, not only to the window resizing.
 
 **Blocked by:** 03.
 
-**Status:** in progress — verified on the emulator with a long transcript. Empty session and
-landscape with the keyboard open are still open.
+**Status:** in progress — portrait verified in a long transcript and in an empty session.
+Landscape exposed a real defect: the keyboard covers the composer and send (evidence:
+`landscape-keyboard-clipped.png`). A `VisualViewport` handler now sets `--ra-kb-offset` and the
+composer card translates by it; the landscape re-test is pending.
 
 Evidence (`docs/evidence/2026-11-07/`, emulator 1080×2400 @ 420 dpi ≈ 411×914 CSS):
 
-- `keyboard-open-long-transcript.png` — IME shown, composer and stop button sit directly above
-  the keyboard, transcript is still at the bottom of the conversation.
-- `keyboard-closed-long-transcript.png` — no leftover gap, no second scrollbar, composer back at
-  the bottom.
+- `keyboard-open-long-transcript.png` — IME shown, composer above the keyboard, transcript at the bottom.
+- `keyboard-closed-long-transcript.png` — no gap, no second scrollbar.
+- `keyboard-empty-session.png` — the same holds in a new chat.
+- `landscape-keyboard-clipped.png` — landscape defect: only the input line is visible; send is behind the IME.
 
-- [x] On the emulator, opening the keyboard keeps send inside the visible area.
+- [x] On the emulator, opening the keyboard keeps send inside the visible area (portrait).
 - [x] Opening the keyboard does not jump the transcript to the top.
 - [x] Closing the keyboard leaves no gap and no second scrollbar.
-- [ ] The behaviour holds for an empty session as well as a long transcript (long transcript verified).
-- [ ] Landscape with the keyboard open keeps send reachable.
+- [x] The behaviour holds for an empty session as well as a long transcript.
+- [ ] Landscape with the keyboard open keeps send reachable (defect found; fix in, re-test pending).
