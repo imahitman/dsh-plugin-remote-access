@@ -507,6 +507,7 @@ public class MainActivity extends Activity {
     handle.setContentDescription("Tools");
     FrameLayout.LayoutParams handleParams = new FrameLayout.LayoutParams(dp(14), dp(48));
     handleParams.gravity = Gravity.CENTER_VERTICAL | Gravity.START;
+    handleParams.leftMargin = dp(24);
     webHost.addView(handle, handleParams);
     // 左缘正是手势返回的热区：不排除的话，点把手会被系统当成「返回」，页面直接退到后台。
     handle.post(() -> {
@@ -546,7 +547,7 @@ public class MainActivity extends Activity {
     FrameLayout.LayoutParams pillParams = new FrameLayout.LayoutParams(
         ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
     pillParams.gravity = Gravity.CENTER_VERTICAL | Gravity.START;
-    pillParams.leftMargin = dp(4);
+    pillParams.leftMargin = dp(24);
     webHost.addView(pill, pillParams);
 
     final Runnable collapse = new Runnable() {

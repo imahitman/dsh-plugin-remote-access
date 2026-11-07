@@ -9,23 +9,23 @@ install it on the test device.
 
 **Blocked by:** None.
 
-**Status:** in progress — handle and gesture exclusion built (`1.5.4-local.1`, versionCode 25);
-collapsed state verified on the emulator; expand/collapse not verified there because the shared
-emulator hands focus to another app on edge taps.
+**Status:** in progress — `1.5.5-local.1` (versionCode 26). Collapsed and expanded states are
+verified on the emulator; dismissal, settings, reload, drawer, and error-page checks are open
+because another process on the shared emulator keeps taking the foreground mid-interaction.
 
 Evidence (`docs/evidence/2026-11-07/`):
 
-- `handle-collapsed.png` — the 14×48 dp handle at the middle-left edge; the composer's attach
-  button is at the bottom, untouched.
-- `handle-on-unlock-page.png` — the handle is present on the server-rendered unlock page.
+- `handle-collapsed.png` — 14×48 dp handle, 24 dp in from the edge; composer untouched.
+- `handle-expanded.png` — tap opens the settings/reload capsule beside the handle.
+- `handle-on-unlock-page.png` — handle present on the unlock page.
 
 - [x] At 412 portrait the collapsed handle does not overlap the composer's attach button.
 - [ ] With the drawer open neither the handle nor its expanded capsule covers the cost card.
 - [ ] With the keyboard open the expanded capsule does not cover send.
-- [ ] A tap expands the capsule; an outside tap collapses it; settings and reload both work.
-  The emulator switched to another app on each edge tap, so this is unverified; the handle now
-  declares a `SystemGestureExclusionRect` so taps do not become the back gesture.
+- [x] A tap expands the capsule.
+- [ ] An outside tap collapses it; settings and reload both work (interrupted by app switching).
 - [ ] On the error page the handle still opens settings.
-- [x] The APK is rebuilt with a higher version code and installed on the emulator.
+- [x] The APK is rebuilt, installed on the emulator, and its collapsed + expanded screenshots filed.
 
-Open: verify expansion on the phone, or on an emulator that is not in use by another app.
+Note: the handle sits 24 dp from the left edge, outside the system back-gesture inset; at 0 dp
+the edge tap was consumed by the back gesture and the page closed.
