@@ -23,4 +23,7 @@ Evidence (`docs/evidence/2026-11-07/`, emulator 1080×2400 @ 420 dpi ≈ 411×91
 - [x] Opening the keyboard does not jump the transcript to the top.
 - [x] Closing the keyboard leaves no gap and no second scrollbar.
 - [x] The behaviour holds for an empty session as well as a long transcript.
-- [ ] Landscape with the keyboard open keeps send reachable (defect found; fix in, re-test pending).
+- [ ] Landscape with the keyboard open keeps send reachable. Still open: the VisualViewport
+  offset is 0 there, and an `ime()` inset listener produced no change. The fullscreen IME is not
+  delivering resizes or insets to this window. Needs an edge-to-edge/inset-animation approach,
+  or a native scroll of the WebView above the keyboard.

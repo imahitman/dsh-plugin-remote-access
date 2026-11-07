@@ -588,6 +588,21 @@ public class MainActivity extends Activity {
     webHost.setVisibility(View.GONE);
     root.addView(webHost, new FrameLayout.LayoutParams(
         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+    // 横屏时系统用「全屏 IME」且不缩窗口，adjustResize 不生效，键盘直接盖住输入区。
+    // 这里把 IME 的 inset 作为 WebView 的底部留白；竖屏里 adjustResize 已经把窗口缩掉，
+    // ime() 通常报 0，不会二次抬高。
+    root.setOnApplyWindowInsetsListener((v, insets) -> {
+      int ime;
+      if (Build.VERSION.SDK_INT >= 30) {
+        ime = insets.getInsets(android.view.WindowInsets.Type.ime()).bottom;
+      } else {
+        ime = insets.getSystemWindowInsetBottom();
+      }
+      webHost.setPadding(0, 0, 0, ime);
+      return insets;
+    });
+    root.requestApplyInsets();
   }
 
   private ImageButton iconButton(int drawable, String description) {
