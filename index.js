@@ -1001,6 +1001,40 @@ export function createChoiceCenter(now = () => Date.now()) {
   }
 
   /**
+   * 记一条「等你批准」。approval/request 的载荷只有 agent 与 callId，
+   * 我们**不读**工具参数（锁屏上不该出现命令原文），只写一句人话。
+   */
+  function trackApproval(request) {
+    const callId = request?.callId;
+    const id = callId === undefined || callId === null ? `a${++seq}` : `a${String(callId)}`;
+    let session = '';
+    try {
+      const title = request?.agent?.session?.title;
+      session = typeof title === 'string' ? title.trim() : '';
+    } catch { /* 取不到就用通用文案 */ }
+    pending.set(id, {
+      id,
+      at: now(),
+      header: 'Approval needed',
+      question: session
+        ? `"${session}" is waiting for your approval. Open DSH to allow or deny.`
+        : 'A tool is waiting for your approval. Open DSH to allow or deny.',
+      options: [],
+      count: 1,
+      timed: false,
+    });
+    bump();
+    let cleared = false;
+    const clear = () => {
+      if (cleared) return;
+      cleared = true;
+      if (pending.delete(id)) bump();
+    };
+    try { request?.signal?.addEventListener?.('abort', clear, { once: true }); } catch { /* 没有 signal 就靠瀑布结束 */ }
+    return clear;
+  }
+
+  /**
    * 记一条「一轮结束」。
    *
    * 只留最近一条：这是**通知**，不是日志 —— 手机只该为最新那次响一声。
@@ -1017,6 +1051,7 @@ export function createChoiceCenter(now = () => Date.now()) {
       ok: info.ok !== false,
       reason: notifyText(info.reason, 40),
       message: notifyText(info.message, 200),
+      title: notifyText(info.title, 80),
       ms: Number.isFinite(info.ms) ? Number(info.ms) : 0,
     };
     bump();
@@ -2468,6 +2503,27 @@ export function apply(ctx) {
         return done;
       }, { prepend: true });
       note('debug', 'Hooked user-questions/request (outermost): records a pending question when the model asks');
+      // 审批请求：同一类「在等你」的打扰（工具要跑、要你点头）。同样挂在最外层只观察，
+      // 批准/拒绝仍由官方回答者决定，我们不抢答。
+      ctx.on('approval/request', (request, next) => {
+        let clear = () => {};
+        try {
+          clear = choice.trackApproval(request);
+          if (cfg.notifyOnChoice) note('info', 'A tool needs approval → phone alert queued');
+        } catch (err) {
+          note('warn', `Failed to record the approval request: ${err?.message}`);
+        }
+        let done;
+        try {
+          done = Promise.resolve(typeof next === 'function' ? next() : undefined);
+        } catch (err) {
+          clear();
+          throw err;
+        }
+        done.then(clear, clear);
+        return done;
+      }, { prepend: true });
+      note('debug', 'Hooked approval/request (outermost): records a pending approval when a tool needs one');
     } else {
       note('debug', 'This context has no ctx.on, so model questions are not recorded as pending (and the phone gets no notification)');
     }
@@ -2489,6 +2545,10 @@ export function apply(ctx) {
   let finishTimer = null;
   let runStartedAt = 0;
   let runError = null;
+  /** 这一轮所属会话的标题：通知里要能看出是哪条聊天 */
+  let runTitle = '';
+  /** 这一轮的主 agent：结束时再取一次标题，自动标题可能在这轮才生成 */
+  let runAgent = null;
   /**
    * 这一轮有没有真的 `running` 过。
    *
@@ -2508,15 +2568,28 @@ export function apply(ctx) {
     }
   }
 
+  /** 会话标题；取不到就返回空串，外壳那边会退回通用文案 */
+  function sessionLabel(agent) {
+    try {
+      const title = agent?.session?.title;
+      return typeof title === 'string' ? title.trim() : '';
+    } catch {
+      return '';
+    }
+  }
+
   function publishFinish() {
     const ms = runStartedAt > 0 ? Date.now() - runStartedAt : 0;
     const error = runError;
+    const title = sessionLabel(runAgent) || runTitle;
     runStartedAt = 0;
     runError = null;
+    runTitle = '';
+    runAgent = null;
     runActive = false;
     const record = error
-      ? choice.reportFinish({ ok: false, reason: error.reason, message: error.detail, ms })
-      : choice.reportFinish({ ok: true, ms });
+      ? choice.reportFinish({ ok: false, reason: error.reason, message: error.detail, ms, title })
+      : choice.reportFinish({ ok: true, ms, title });
     if (cfg.notifyOnFinish) {
       note(
         'info',
@@ -2540,6 +2613,8 @@ export function apply(ctx) {
             runStartedAt = Date.now();
             runActive = true;
             runError = null;
+            runAgent = agent;
+            runTitle = sessionLabel(agent);
             if (finishTimer) {
               clearTimeout(finishTimer);
               finishTimer = null;

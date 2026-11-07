@@ -164,15 +164,15 @@ public class WatchService extends Service {
     //     heads-up）的**唯一**开关就是通道重要性 HIGH，再配合通知本身的高优先级与响铃震动。
     //     用户看到的「只在状态栏里静静躺着」的那条，几乎都是上一条，而不是这一条。
     NotificationChannel watch = new NotificationChannel(
-        CHANNEL_ONGOING, "后台待命", NotificationManager.IMPORTANCE_LOW);
-    watch.setDescription("App 退到后台时保持连接（这一条不会弹，只在这里说明它在盯着）");
+        CHANNEL_ONGOING, "DSH watching", NotificationManager.IMPORTANCE_LOW);
+    watch.setDescription("Keeps the connection while the app is in the background (silent)");
     watch.setShowBadge(false);
     watch.enableVibration(false);
     watch.setSound(null, null);
 
     NotificationChannel choice = new NotificationChannel(
-        CHANNEL_CHOICE, "模型提问", NotificationManager.IMPORTANCE_HIGH);
-    choice.setDescription("模型需要你选择时，从屏幕顶部弹出提醒（像收到一条消息）");
+        CHANNEL_CHOICE, "Waiting for you", NotificationManager.IMPORTANCE_HIGH);
+    choice.setDescription("Questions and approvals that need your reply, shown as a banner");
     choice.setShowBadge(true);
     choice.enableVibration(true);
     // 显式给上默认提示音：HIGH 通道本来就带，但写出来意图明确，也方便以后改成别的
@@ -185,8 +185,8 @@ public class WatchService extends Service {
     // 「任务结束」单独一条通道：与「模型提问」分开，用户想静音哪一类都行。
     // 同样 IMPORTANCE_HIGH —— 不正常结束的那一轮正是最该弹出来的时候（余额不足、模型报错…）。
     NotificationChannel finish = new NotificationChannel(
-        CHANNEL_FINISH, "任务结束", NotificationManager.IMPORTANCE_HIGH);
-    finish.setDescription("一轮跑完（或出错结束）时提醒你；异常会带上原因分类");
+        CHANNEL_FINISH, "Task finished", NotificationManager.IMPORTANCE_HIGH);
+    finish.setDescription("Alerts when a turn finishes, normally or with an error");
     finish.setShowBadge(true);
     finish.enableVibration(true);
     try {
@@ -207,7 +207,7 @@ public class WatchService extends Service {
     boolean tls = prefs.getBoolean(MainActivity.KEY_TLS, false);
     base = host.isEmpty() ? "" : (tls ? "https://" : "http://") + host;
 
-    startAsForeground(base.isEmpty() ? "还没设置电脑地址" : "模型提问时会在这里提醒你");
+    startAsForeground(base.isEmpty() ? "No desktop address yet" : "Alerts appear here when the model needs you");
 
     if (base.isEmpty()) {
       stopSelf();
@@ -525,21 +525,21 @@ public class WatchService extends Service {
       // 现在指纹是**持久化**的：提醒过一次就记着，回来不再弹；只有新问题才会再响。
       if (count == 0 || !enabled) cancelChoice();
       String why = !enabled
-          ? "提示已在「设置 → 远程访问」里关掉"
+          ? "Alerts are off in Settings → Remote access"
           : activityVisible
-              ? "你正在看 App，模型提问会显示在页面上"
+              ? "You are looking at the app; questions show on the page"
               : onlyWindowHidden && desktopVisible
-                  ? "电脑上的 DSH 窗口正开着，不打扰你"
-                  : "模型提问时会在这里提醒你";
+                  ? "The DSH window is open on the desktop; no alert"
+                  : "Alerts appear here when the model needs you";
       updateOngoing(why);
       return;
     }
 
     JSONObject first = pending.optJSONObject(0);
     String title = text(first, "header");
-    if (title.isEmpty()) title = "DSH 需要你选择";
+    if (title.isEmpty()) title = "DSH needs your reply";
     StringBuilder body = new StringBuilder(text(first, "question"));
-    if (body.length() == 0) body.append("模型在等你选择");
+    if (body.length() == 0) body.append("Waiting for your reply");
     JSONArray options = first == null ? null : first.optJSONArray("options");
     if (options != null && options.length() > 0) {
       body.append("\n");
@@ -549,11 +549,12 @@ public class WatchService extends Service {
       }
     }
     int questions = first == null ? 1 : first.optInt("count", 1);
-    if (questions > 1) body.append("\n（这一批共 ").append(questions).append(" 个问题）");
+    if (questions > 1) body.append("\n(").append(questions).append(" questions in this batch)");
 
     String text = body.toString();
-    String fingerprint = title + "\n" + text;
     String id = first == null ? "" : first.optString("id", "");
+    // id 进指纹：同一聊天里两次措辞相同的提问/审批，也各算一条新提醒
+    String fingerprint = id + "\n" + title + "\n" + text;
     if (fingerprint.equals(shownFingerprint)) {
       // 同一条问题：已经提醒过了。还挂在通知栏上就什么都不做；被你划掉了也**不再弹** ——
       // 「我看见了、我划掉了」是你明确表达过的意思，回来再弹只是噪音。
@@ -564,7 +565,7 @@ public class WatchService extends Service {
     dismissedId = "";
     rememberQuestion(fingerprint);
     notifyChoice(title, text);
-    updateOngoing("有 " + count + " 个选择在等你");
+    updateOngoing(count + " waiting for your reply");
   }
 
   private static String text(JSONObject object, String key) {
@@ -597,8 +598,9 @@ public class WatchService extends Service {
     boolean ok = finish.optBoolean("ok", true);
     String reason = text(finish, "reason");
     String message = text(finish, "message");
+    String title = text(finish, "title");
     long ms = finish.optLong("ms", 0L);
-    notifyFinish(ok, reason, message, ms);
+    notifyFinish(ok, reason, message, ms, title);
   }
 
   // ---------------------------------------------------------------- 通知
@@ -606,7 +608,7 @@ public class WatchService extends Service {
   private void startAsForeground(String text) {
     Notification notification = new Notification.Builder(this, CHANNEL_ONGOING)
         .setSmallIcon(R.drawable.ic_notify_watch)
-        .setContentTitle("DSH 后台待命")
+        .setContentTitle("DSH watching")
         .setContentText(text)
         .setContentIntent(openApp())
         .setOngoing(true)
@@ -643,7 +645,7 @@ public class WatchService extends Service {
     try {
       Notification.Builder builder = new Notification.Builder(this, CHANNEL_ONGOING)
           .setSmallIcon(R.drawable.ic_notify_watch)
-          .setContentTitle("DSH 后台待命")
+          .setContentTitle("DSH watching")
           .setContentText(line)
           .setStyle(new Notification.BigTextStyle().bigText(line))
           .setContentIntent(openApp())
@@ -735,19 +737,23 @@ public class WatchService extends Service {
    *
    * 正文只写**结论与原因**，绝不带模型的回答内容：那条内容可能很长，也不适合出现在锁屏上。
    */
-  private void notifyFinish(boolean ok, String reason, String message, long ms) {
+  private void notifyFinish(boolean ok, String reason, String message, long ms, String title) {
     NotificationManager manager = getSystemService(NotificationManager.class);
     if (manager == null) return;
-    String title = ok ? "这一轮跑完了" : "这一轮出错了";
+    // 标题用会话名，用户一眼看出是哪条聊天跑完了；取不到才退回通用文案
+    String heading = title == null || title.isEmpty()
+        ? (ok ? "A chat finished" : "A chat failed")
+        : title;
     StringBuilder body = new StringBuilder();
     if (ok) {
       long seconds = Math.max(1, Math.round(ms / 1000.0));
-      body.append("用时约 ").append(seconds >= 60 ? (seconds / 60) + " 分 " + (seconds % 60) + " 秒" : seconds + " 秒");
-      body.append("。点开看结果。");
+      body.append("Finished in ").append(seconds >= 60 ? (seconds / 60) + " min " + (seconds % 60) + " s" : seconds + " s");
+      body.append(". Tap to open.");
     } else {
-      if (!reason.isEmpty()) body.append(reason);
-      if (!message.isEmpty()) body.append(body.length() > 0 ? "：" : "").append(message);
-      if (body.length() == 0) body.append("这一轮异常结束了，点开看电脑上的日志。");
+      body.append("Failed");
+      if (!reason.isEmpty()) body.append(": ").append(reason);
+      if (!message.isEmpty()) body.append(" — ").append(message);
+      body.append(". Tap to open.");
     }
     String text = body.toString();
     int previous = finishId;
@@ -755,7 +761,7 @@ public class WatchService extends Service {
     try {
       Notification.Builder builder = new Notification.Builder(this, CHANNEL_FINISH)
           .setSmallIcon(ok ? R.drawable.ic_notify_watch : R.drawable.ic_notify_choice)
-          .setContentTitle(title)
+          .setContentTitle(heading)
           .setContentText(text)
           .setStyle(new Notification.BigTextStyle().bigText(text))
           .setContentIntent(openApp())
@@ -768,7 +774,7 @@ public class WatchService extends Service {
           .setVisibility(Notification.VISIBILITY_PUBLIC)
           .setWhen(System.currentTimeMillis())
           .setShowWhen(true)
-          .setTicker(title + "：" + text);
+          .setTicker(heading + " — " + text);
       if (!finishBlockedHint().isEmpty()) builder.addAction(finishSettingsAction());
       manager.notify(next, builder.build());
       finishId = next;
