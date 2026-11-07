@@ -2855,6 +2855,12 @@ export function apply(ctx) {
       return;
     }
     const next = String(body?.defaultPreset ?? '');
+    // Auto and custom are session-only: DSH rejects auto as a future-session default, and
+    // accepting it here would resurrect the R-01 failure for every new chat.
+    if (next === 'auto' || next === 'custom') {
+      send(400, { ok: false, error: `preset cannot be a default: ${next}` });
+      return;
+    }
     if (!options.some((option) => option.value === next)) {
       send(400, { ok: false, error: `unknown preset: ${next || '(empty)'}` });
       return;
