@@ -508,6 +508,17 @@ public class MainActivity extends Activity {
     FrameLayout.LayoutParams handleParams = new FrameLayout.LayoutParams(dp(14), dp(48));
     handleParams.gravity = Gravity.CENTER_VERTICAL | Gravity.START;
     webHost.addView(handle, handleParams);
+    // 左缘正是手势返回的热区：不排除的话，点把手会被系统当成「返回」，页面直接退到后台。
+    handle.post(() -> {
+      try {
+        if (Build.VERSION.SDK_INT >= 29) {
+          handle.setSystemGestureExclusionRects(java.util.Collections.singletonList(
+              new android.graphics.Rect(0, 0, handle.getWidth(), handle.getHeight())));
+        }
+      } catch (Throwable ignored) {
+        // 老系统没有这个 API，把手仍然可用，只是靠近边缘时可能和返回手势打架
+      }
+    });
 
     LinearLayout pill = new LinearLayout(this);
     pill.setOrientation(LinearLayout.VERTICAL);

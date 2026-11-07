@@ -2172,7 +2172,8 @@ html[data-ra-layout="phone"] [class*="_4AI11G_label"] {
         const phone = doc.documentElement.getAttribute('data-ra-layout') === 'phone';
         if (!phone) { remove(); return; }
         const host = hostRow();
-        if (!host || !dock()) { remove(); return; }
+        // 只有真的有统计可看时才挂按钮：新会话里 dock 也在，但里面是空的。
+        if (!host || rowsFromDock().length === 0) { remove(); return; }
         if (!button) {
           button = doc.createElement('button');
           button.type = 'button';
