@@ -434,6 +434,10 @@ html[data-ra-layout="phone"] [data-ra-settings-nav] {
 html[data-ra-layout="phone"] [data-ra-settings-nav] [class*="_navList"] {
   flex-direction: row !important; overflow-x: auto !important; overflow-y: hidden !important;
   gap: 6px !important; scrollbar-width: none;
+  /* 右边留出一点空，再加一层淡出：被截断的页签读起来是「还有」，而不是「坏了」（04/R-04） */
+  padding-right: 14px !important;
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 14px), transparent);
+  mask-image: linear-gradient(to right, #000 calc(100% - 14px), transparent);
 }
 html[data-ra-layout="phone"] [data-ra-settings-nav] [class*="_navList"]::-webkit-scrollbar { display: none; }
 html[data-ra-layout="phone"] [data-ra-settings-nav] [class*="_navCell"] {
@@ -487,6 +491,77 @@ html[data-ra-layout="phone"][data-ra-drawer] body[data-we-wallpaper] [data-ra-si
      绝不能用 --dsw-alias-bg-base —— 它被壁纸插件改成了 transparent，垫了等于没垫（已实测）。 */
   background: var(--we-readability-base, #151517) !important; /*strong*/
 }
+
+/* ==================================================================== 响应式：窄屏可用性
+   只进手机档（本机与电脑档不匹配任何一条）。输入区与顶栏那几条在 411dp 上实测过；
+   正文/表格那几条是防御性的 —— 窄屏下宽内容不该顶破正文列。
+   档位由 JS 打在 html 上：data-ra-tier = compact（≤480）/ medium（481–720）/ wide（>720）。 */
+
+/* 1. 输入区
+   原来 411dp 上模型名截成 "DeepSeek-V4.1-Flasl"（半截字母，没有省略号），发送键停在离
+   右边 100px 的位置 —— 因为 trailing 被 flex:1 1 auto 拉满、子项靠左排。 */
+html[data-ra-layout="phone"] [data-slot="conversation.input.model"] button {
+  min-width: 0 !important;
+  max-width: 52vw !important;
+  overflow: hidden !important;
+}
+html[data-ra-layout="phone"] [data-slot="conversation.input.model"] button > * {
+  min-width: 0 !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+  white-space: nowrap !important;
+}
+html[data-ra-layout="phone"] [data-slot="conversation.composer.bar"] [class*="_trailing"] {
+  justify-content: space-between !important;
+  gap: 8px !important;
+}
+html[data-ra-layout="phone"] [data-slot="conversation.composer.bar"] [class*="_primary"] {
+  margin-left: auto !important;
+  flex: 0 0 auto !important;
+}
+
+/* 输入框长文本封顶：一条长草稿不该把对话区挤成一条缝（13 号票）。
+   上限取「12 行」与「可视高度 40%」的较小者，超出在框内滚动。 */
+html[data-ra-layout="phone"] [data-composer-input] {
+  max-height: min(12em, 40dvh) !important;
+  overflow-y: auto !important;
+  overscroll-behavior: contain;
+}
+
+/* 2. 默认权限入口
+   手机档没有官方的会话权限选择器，所以这里留一个盾牌图标按钮，塞进输入区左侧工具行。
+   它不能是输入框下方的一行文字：那会把输入区整体顶高，底部留出一条空带。 */
+html[data-ra-layout="phone"] [data-ra-permission] {
+  display: inline-grid !important;
+  place-items: center !important;
+  width: 30px !important;
+  height: 30px !important;
+  padding: 0 !important;
+  margin: 0 2px !important;
+  border-radius: 999px !important;
+  border-color: var(--dsw-alias-border-l3, rgba(127, 127, 127, 0.35)) !important;
+  opacity: 0.85 !important;
+}
+
+/* 3. 正文里的宽东西
+   表格、代码块、图片在 411dp 上会顶破正文列；这里让它们自己横向滚动 / 缩放。 */
+html[data-ra-layout="phone"] [data-ra-center] table {
+  display: block !important;
+  max-width: 100% !important;
+  overflow-x: auto !important;
+  -webkit-overflow-scrolling: touch;
+}
+html[data-ra-layout="phone"] [data-ra-center] pre {
+  max-width: 100% !important;
+  overflow-x: auto !important;
+}
+html[data-ra-layout="phone"] [data-ra-center] :where(img, video, svg) {
+  max-width: 100% !important;
+  height: auto !important;
+}
+html[data-ra-layout="phone"] [data-ra-center] :where(p, li, h1, h2, h3, h4, h5, h6, td, th) {
+  overflow-wrap: break-word !important;
+}
 `;
 
     /** 布局变化（手机 ↔ 电脑、横屏 ↔ 竖屏）的订阅者，设置页组件靠它跟着重渲染 */
@@ -538,6 +613,20 @@ html[data-ra-layout="phone"][data-ra-drawer] body[data-we-wallpaper] [data-ra-si
         return matches(`(max-width: ${LAYOUT_PHONE_WIDTH}px)`) || matches('(pointer: coarse)')
           ? 'phone'
           : 'desktop';
+      }
+
+      /**
+       * 手机档内部的宽度档位：compact（≤480）/ medium（481–720）/ wide（>720）。
+       *
+       * 目前用来决定「浮动箭头该不该藏」——宽屏触摸设备（平板横屏）还留得下它们。
+       * 为什么不用 @media：phoneCss() 按 `}` 切块做保守/增强拆分，媒体查询的嵌套花括号
+       * 会被切断；档位写成 html 属性后，选择器仍然是一层平铺的规则。
+       */
+      function syncTier() {
+        const width = window.innerWidth || 0;
+        const tier = width <= 480 ? 'compact' : width <= 720 ? 'medium' : 'wide';
+        const root = document.documentElement;
+        if (root.getAttribute('data-ra-tier') !== tier) root.setAttribute('data-ra-tier', tier);
       }
 
       /**
@@ -738,6 +827,44 @@ html[data-ra-layout="phone"][data-ra-drawer] body[data-we-wallpaper] [data-ra-si
         }
       }
 
+      /**
+       * 会话顶栏里只对电脑有意义的按钮。
+       *
+       * 「展开底部面板」是电脑的分屏 dock：手机上它没有轨道，点了只会开一个盖住正文的浮层，
+       * 而同一行的右栏按钮已经占着位置 —— 两个方块图标并排，411dp 上看着像重复控件。
+       * 只藏「展开」这一侧：万一面板是别的路径打开的，「收起」还在，不会把人困住。
+       */
+      const PHONE_HIDDEN_ANY_LABELS = ['Expand bottom panel'];
+      /**
+       * 「跳到顶部 / 跳到底部」这对浮动箭头在手机上和正文抢位置：它固定贴在右边缘，
+       * 追问卡片、正文最后一行都会被它压住。触摸屏本身就能滚，藏掉这两个更划算。
+       * 先按 aria-label 认（英文与中文宿主都用同一套标签），认不出就什么也不做。
+       */
+      const PHONE_HIDDEN_LABEL_PATTERNS = [
+        /^scroll to (top|bottom)$/i,
+        /^scroll (up|down)$/i,
+        /^回到顶部$/,
+        /^回到底部$/,
+      ];
+      const isNarrowPhone = () => document.documentElement.getAttribute('data-ra-tier') !== 'wide';
+      /** 这一轮由本函数藏起来的按钮：标签变了（展开 ↔ 收起）要能把标记收回去 */
+      const desktopOnlyMarks = new WeakSet();
+      function hideDesktopOnlyControls() {
+        const narrow = isNarrowPhone();
+        for (const btn of document.querySelectorAll('button[aria-label], [role="button"][aria-label]')) {
+          const label = (btn.getAttribute('aria-label') ?? '').trim();
+          const want = PHONE_HIDDEN_ANY_LABELS.includes(label)
+            || (narrow && PHONE_HIDDEN_LABEL_PATTERNS.some((pattern) => pattern.test(label)));
+          if (want) {
+            if (!btn.hasAttribute('data-ra-phone-hidden')) btn.setAttribute('data-ra-phone-hidden', '');
+            desktopOnlyMarks.add(btn);
+          } else if (desktopOnlyMarks.has(btn)) {
+            btn.removeAttribute('data-ra-phone-hidden');
+            desktopOnlyMarks.delete(btn);
+          }
+        }
+      }
+
       // 两个浮层的「谁后开」时间戳：手机上它俩都是覆盖整屏的，同时开着只会互相盖。
       // 后开的那个留下，先开的那个替用户收掉（收的方式仍然是点它自己的收起按钮）。
       let drawerOpenedAt = 0;
@@ -818,6 +945,7 @@ html[data-ra-layout="phone"][data-ra-drawer] body[data-we-wallpaper] [data-ra-si
         // 所以恢复：设置页在手机上是上下两段可滚动；右栏那两个没意义的控件（分栏 / 退出全屏）在手机上藏掉。
         tagSettings();
         hideUselessRightControls();
+        hideDesktopOnlyControls();
         // 侧栏展开（没有 data-sidebar-collapsed）→ 抽屉模式：正文占满宽度，侧栏浮在上面
         const drawer = !frame.hasAttribute('data-sidebar-collapsed');
         const drawerChanged = drawer !== wasDrawer;
@@ -858,6 +986,7 @@ html[data-ra-layout="phone"][data-ra-drawer] body[data-we-wallpaper] [data-ra-si
 
       function applyLayout() {
         if (stopped) return;
+        syncTier();
         const override = raOverride();
         const layout = override === 'off' ? 'desktop' : effectiveOf(mode);
         // 增强只在手机布局下有意义；?ra=strong / ?ra=safe 可以临时强制，便于真机二分
@@ -914,6 +1043,13 @@ html[data-ra-layout="phone"][data-ra-drawer] body[data-we-wallpaper] [data-ra-si
       };
       bindMedia(`(max-width: ${LAYOUT_PHONE_WIDTH}px)`, () => { if (mode === 'auto') applyLayout(); });
       bindMedia('(pointer: coarse)', () => { if (mode === 'auto') applyLayout(); });
+      // 档位跟着宽度走（横竖屏切换、分屏、折叠屏展开）。只改属性，不重排 DSH 的网格。
+      bindMedia('(max-width: 480px)', () => syncTier());
+      try {
+        const onResize = () => syncTier();
+        window.addEventListener('resize', onResize, { passive: true });
+        mediaSources.push(() => window.removeEventListener('resize', onResize));
+      } catch { /* 忽略 */ }
 
       // 从别处回到这个页面时重读一次配置。最常见的路径是：在桌面端把「远程UI布局」改完、再拿起手机看 ——
       // 这条路径上**不会有** settings/document-updated 事件（改的不是这个页面），于是页面会一直停在旧档。
@@ -1661,10 +1797,25 @@ html[data-ra-layout="phone"][data-ra-drawer] body[data-we-wallpaper] [data-ra-si
         return hit && hit.name ? hit.name : value;
       };
 
+      const SHIELD_SVG = '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M8 1.8 13.2 3.6v4.1c0 3.2-2.2 5.7-5.2 6.5-3-.8-5.2-3.3-5.2-6.5V3.6L8 1.8Z"/></svg>';
+
       const labelChip = () => {
-        if (!chip) return;
-        chip.textContent = `Permissions: ${current ? nameOf(current) : '…'}`;
-        chip.title = 'Default permission preset for sessions you start next';
+        // 没有值就别挂一颗写着 "…" 的胶囊：端点不可用（例如宿主配置里的默认预设
+        // 不认识）时，那行文字只会被当成坏掉的 UI。ensureChip 也会因此不创建它。
+        if (!chip || !current) return;
+        // 把它写成「默认值」而不是「当前权限」：它改的是下一次会话的开局，
+        // 不是眼前这一条会话；官方的会话切换器在电脑档另行提供。
+        const phone = doc.documentElement.getAttribute('data-ra-layout') === 'phone';
+        // 手机档用图标按钮，塞进输入区左侧工具行：文字胶囊会另占底部一行，
+        // 把输入框整体顶高。桌面档空间够，保留文字。
+        if (phone) {
+          chip.innerHTML = SHIELD_SVG;
+          chip.setAttribute('aria-label', `Default permission: ${nameOf(current)}`);
+        } else {
+          chip.textContent = `Default: ${nameOf(current)}`;
+          chip.removeAttribute('aria-label');
+        }
+        chip.title = `Default permission for new sessions: ${nameOf(current)}`;
       };
 
       const removeChip = () => {
@@ -1678,8 +1829,12 @@ html[data-ra-layout="phone"][data-ra-drawer] body[data-we-wallpaper] [data-ra-si
         try {
           const res = await window.fetch(path, { cache: 'no-store', headers: { accept: 'application/json' } });
           if (!res.ok) {
-            // 未授权（还没解锁）/ 老宿主没有这个端点 → 不显示胶囊，页面其余部分照旧
-            if (res.status === 401 || res.status === 403 || res.status === 404 || res.status === 503) removeChip();
+            // 未授权（还没解锁）/ 老宿主没有这个端点 / 宿主服务不可用 → 这颗胶囊没有意义。
+            // 其它错误（例如宿主预设配置坏了导致的 500）不清掉已经读到的值：页面再可见时还会重试。
+            if (res.status === 401 || res.status === 403 || res.status === 404 || res.status === 503) {
+              removeChip();
+              current = '';
+            }
             return;
           }
           const data = await res.json();
@@ -1687,6 +1842,7 @@ html[data-ra-layout="phone"][data-ra-drawer] body[data-we-wallpaper] [data-ra-si
           options = data.options;
           current = String(data.current ?? '');
           labelChip();
+          ensureChip();
         } catch {
           /* 网络错误先留着胶囊，下一轮再试 */
         } finally {
@@ -1765,7 +1921,7 @@ html[data-ra-layout="phone"][data-ra-drawer] body[data-we-wallpaper] [data-ra-si
           color: 'var(--dsw-alias-label-primary, inherit)',
           boxShadow: '0 12px 32px rgba(0,0,0,.35)',
         });
-        for (const option of options) {
+        for (const option of options.filter((entry) => entry.value !== 'auto' && entry.value !== 'custom')) {
           const item = doc.createElement('button');
           item.type = 'button';
           item.textContent = nameOf(option.value);
@@ -1799,6 +1955,18 @@ html[data-ra-layout="phone"][data-ra-drawer] body[data-we-wallpaper] [data-ra-si
 
       function ensureChip() {
         if (stopped) return;
+        // 值还没读到时不要先挂一颗空的：那正是真机上 "Permissions: …" 的来源。
+        if (!current) { removeChip(); return; }
+        // 只在「新会话」里出现：它设的是下一次会话的开局，进了会话就没有作用。
+        // 会话里还留着它会误导（像是当前会话的权限），而且手机档会挤掉模型名 ——
+        // 实测 412 的会话里，30px 的盾牌把模型标签压成了图标。
+        const draft = !!doc.querySelector('[data-slot="conversation.hero.brand.mark"]');
+        if (!draft) { removeChip(); return; }
+        // 一个场景只留一个权限入口：官方 picker 在场时插件不挂第二颗；
+        // 官方 picker 不在场的场合（手机档、还没选工作区的草稿）才由这颗胶囊补位，
+        // 让「默认权限」在聊天里就能改，而不是非要去设置页。
+        const official = doc.querySelector('[data-slot="conversation.input.permission"] button');
+        if (official && official.getBoundingClientRect().width > 0) { removeChip(); return; }
         const composer = doc.querySelector('[data-slot="conversation.composer.bar"]');
         if (!composer) { removeChip(); return; }
         if (!chip) {
@@ -1817,14 +1985,26 @@ html[data-ra-layout="phone"][data-ra-drawer] body[data-we-wallpaper] [data-ra-si
             cursor: 'pointer',
             whiteSpace: 'nowrap',
             opacity: '0.85',
+            alignSelf: 'center',
           });
           chip.addEventListener('click', (event) => { event.stopPropagation(); openMenu(); });
           labelChip();
         }
-        if (chip.isConnected) return;
-        const model = composer.querySelector('[aria-label^="Select model"]');
-        if (model && model.parentElement) model.parentElement.insertBefore(chip, model);
-        else composer.appendChild(chip);
+        const phone = doc.documentElement.getAttribute('data-ra-layout') === 'phone';
+        if (phone !== !!chip.querySelector('svg')) labelChip();
+        // 无论手机还是电脑，都塞进左侧工具行（加号旁边）：这里只占一行里的一点宽度，
+        // 不会在输入框下方再起一行、把输入区顶高。官方 picker 出现时整颗胶囊会被移除。
+        const tools = composer.querySelector('[class*="_tools"]');
+        if (tools) {
+          if (chip.parentElement !== tools) tools.appendChild(chip);
+          return;
+        }
+        const model = doc.querySelector('[data-slot="conversation.input.model"]');
+        if (model && model.parentElement) {
+          if (chip.parentElement !== model.parentElement) model.parentElement.insertBefore(chip, model);
+          return;
+        }
+        if (chip.parentElement !== composer) composer.appendChild(chip);
       }
 
       load();

@@ -1,0 +1,16 @@
+# 07: Settings at 320
+
+**What to build:** The settings panel works at 320. The navigation stays a horizontal scroll
+strip, with a right-edge fade so a cut tab reads as "more" rather than broken. Rows stack and
+stay editable, inputs use at least 16 px text so iOS does not zoom, and the panel scrolls
+while the keyboard is open.
+
+**Blocked by:** 01 (evidence harness).
+
+**Status:** ready-for-agent
+
+- [ ] At 320 every navigation tab is reachable by scrolling; the right edge fades rather than cutting a label hard.
+- [ ] Every setting row is editable and the content area has no horizontal scroll.
+- [ ] Text inputs use at least 16 px.
+- [ ] With the keyboard open the panel scrolls and the focused field stays visible.
+- [ ] The closed panel leaves no stale marker on the next page.

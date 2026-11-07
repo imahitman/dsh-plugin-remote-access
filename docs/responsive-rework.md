@@ -1,60 +1,77 @@
-# Responsive rework — findings and plan (parked)
+# Responsive rework — implementation notes
 
-Status: **not implemented**. The user asked for a full responsive rework on 2026-11-02 and then
-parked it ("nevermind, document as needed"). Two decisions are still open; see the end.
+Status: **implemented 2026-11-05** (client-only, inside `client.js` → `PHONE_CSS` and the
+layout controller). Originally parked on 2026-11-02; this pass ships the parts that were
+measurable at 412×845 and leaves the rest listed under "Open".
 
-## What the current UI looks like
+Target and acceptance criteria: [responsive-spec.md](./responsive-spec.md). This file records
+what shipped and why; the spec defines what "done" means.
 
-Captured on the Android 36 emulator (1080×2400, 420 dpi, debug build, page served from
-`http://10.0.2.2:19388`).
+## What shipped
 
-| Width | Layout | Observations |
+| Area | Before (412 dp) | After |
 |---|---|---|
-| 411 dp (portrait) | phone | Composer shows `+`, a truncated model name (`DeepSeek-V4.1-Flasl`), send. **No official permission control.** Our `Permissions: Workspace write` bar is full width under the composer. Two panel-toggle icons float at the top right. The hero (“Into the Unknown”) sits mid-screen with a large empty area above. The wrench/refresh pill overlaps content at the bottom left. |
-| ~914 dp (landscape) | desktop | Left rail appears. The **official** permission chip appears (“Full access”, shield glyph) beside the model and effort. Our bar remains below, so two controls show different values. |
+| Composer trailing row | Model name clipped mid-glyph (`DeepSeek-V4.1-Flasl`); send sat ~100 px from the right edge | Model name ellipsizes; send pinned right |
+| Permission control | Full-width row of `Permissions: …` under the composer, plus a second chip beside the official picker on desktop | New chat only: the official picker when DSH renders it, otherwise one control in the composer tool row (shield icon on phone, text chip on desktop). No plugin control in sessions. |
+| Session header | Two desktop panel icons (`Open right sidebar`, `Expand bottom panel`) | Bottom-panel toggle hidden; one icon left |
+| Scroll arrows | Floating up/down pair overlapped the transcript text | Hidden on compact/medium tiers |
+| Wide content | Tables, `pre`, images could push past the centre column | Tables scroll horizontally, `pre` scrolls, media is capped at 100 % |
+| Width tiers | One 720 px flip | `data-ra-tier` = compact (≤480) / medium (481–720) / wide (>720) on `<html>` |
 
-A tablet capture (1600×2560 at 240 dpi) returned the loading screen, so it is not evidence yet.
+The permission chip fix is two-part: it is only created when the endpoint returned a value
+(`current`), and on phone it is appended to the composer slot on every pass instead of racing
+the model button (the old code inserted it into the model row when that button existed, and
+appended it under the card when it did not — the same control appeared in two places).
 
-## Why the two permission controls disagree
+Verified visually at 412 dp: composer row, header icons, permission row. The table/`pre`/
+media rules and the scroll-arrow hiding are code-level only — no long table or code block was
+rendered in this pass, and the arrow labels were not read back.
 
-- The official control renders the **session** projection (`permissions`); it exists only when a
-  session record does, which is why a draft composer could not show it.
-- Our chip (added earlier) renders the **deployment default** (`permission.defaultPreset`).
-- In phone layout DSH's composer omits the permission slot entirely; at desktop widths it renders.
-  So the contradiction appears exactly when the layout is wide enough for the official chip.
+## Evidence
 
-## Rework plan
+Screenshots taken with the REA Playwright browser at 412×845 @ 2.625 (the Android
+emulator that had the "before" captures was lost mid-pass):
 
-1. **One permission control.** Pick one of:
-   - drop our chip and accept “default lives in Settings → General → Permissions”;
-   - keep a compact, clearly labelled “Default: …” control;
-   - patch the DSH client so the official session picker renders in a new session (deepest).
-2. **Composer**: one wrapping row; model name truncates with an ellipsis; permission becomes a
-   compact chip; send stays pinned right.
-3. **Vertical rhythm**: hero top-aligned with a max width; composer anchored to the bottom with
-   safe-area padding.
-4. **Chrome**: hide desktop-only panel toggles below 900 px; move the floating pill out of the
-   content area or collapse it into the top bar.
-5. **Breakpoints**: three tiers (≤480, 481–900, >900) instead of the single 900 px flip; prefer
-   container queries over viewport media queries where the composer is embedded.
-6. **Verification**: screenshots at 360 / 411 / 600 / 900 / 1200 px plus Maestro flows for drawer
-   and composer states.
+- empty state: send pinned right, no permission row;
+- drawer: 281 px, no overlap;
+- session view: header shows one panel icon, transcript and question card fit;
+- settings: tab strip still scrolls horizontally (see Open item 2).
+
+Measured before the change (Android WebView, 411 dp): composer card `x=16 w=373`,
+model button `w=152` showing `DeepSeek-V4.1-Flasl` (cut mid-glyph, no ellipsis), send
+`x=250` (107 px short of the card edge), permission row `w=393` (`Permissions: …`), two
+header icon buttons at `x=336` and `x=372`.
+
+## Open
+
+1. **Permission preset config was invalid.** `permission.defaultPreset: auto` was rejected by
+   the host's preset catalog, which also failed new-session creation
+   (`failed to create session: permission unknown default preset "auto"`). Set to
+   `workspace-write` on 2026-11-06; the endpoint answers 200 and the pill shows the value.
+   Switch to `read-only` or `danger-full-access` in the profile patch if the posture changes.
+2. **Settings tab strip** still scrolls horizontally. The strip itself is this plugin's
+   earlier settings rework (`flex-direction: row; overflow-x: auto`). A `flex-wrap: wrap`
+   attempt did not reflow the inner track (verified with a temporary outline: the outer
+   list matched, the cells did not wrap), so it was dropped rather than shipped dead.
+3. **Native floating pill** (wrench + reload) belongs to the Android shell, not the page.
+   It overlaps the composer's `+` and the drawer's cost card on 411 dp. It is not in the
+   DOM, so CSS cannot move it.
+4. **Top tab strip** comes from `dsh-better-sidebar`; it still renders a tab chip on phone.
+   Hiding it would also hide its hamburger, which is the drawer entry point.
+5. **Per-turn stats row** (turns / tokens / cost / percent) still ellipsizes each chip on
+   411 dp: `1 turns 5 ste…`, `397K tok …`, `Co…`. It is driven by `performanceUsage:
+   detailed`; switching the profile to `default` hides the row. A layout fix needs the row's
+   own DOM contract, which was not captured this pass.
+6. **Hero vertical rhythm** in the empty state is unchanged (composer stays centred).
 
 ## Test-setup notes (reusable)
 
-- **Load the page from a non-loopback origin.** With `127.0.0.1`, DSH treats the page as local:
-  `data-ra-layout` never becomes `phone` and `window.__dshRaBack` never mounts, so every back and
-  layout test misleads. From the emulator use `10.0.2.2:19388` (the host loopback alias).
-- To let the emulator reach the proxy, temporarily bind loopback too:
-  `allowCidrs += 127.0.0.0/8`, `listen += 127.0.0.1`; restore afterwards.
-- Debug builds enable WebView remote debugging. Get the socket with
-  `adb shell cat /proc/net/unix | grep webview_devtools`, forward it to `tcp:9222`, then run CDP
-  expressions (`tmp/cdp-eval.mjs` in the workspace is the pattern used here).
-- Changing `wm size` while the app runs can drop the devtools socket; re-derive it after a resize.
-
-## State at parking
-
-- Proxy bindings restored to tailnet-only (`100.119.144.14:19388`); default preset `workspace-write`.
-- APK `1.5.0-local.5` (versionCode 21) delivered: `dist/dsh-remote-1.5.0-local.5.apk`, posted to
-  Pulse `#apk-drops`.
-- The permission chip and the back-gesture fix remain as committed; this document adds no code.
+- **Load the page from a non-loopback origin.** With `127.0.0.1`, DSH treats the page as
+  local: `data-ra-layout` never becomes `phone` and `window.__dshRaBack` never mounts.
+- The remote proxy listens on the tailnet address; a desktop browser can open
+  `http://100.119.144.14:19388/` directly and unlock once with the access code.
+- For scripted checks, REA's `capture_browser_scenario` can unlock, open the drawer and
+  screenshot; `data-ra-tier` and the injected stylesheet can be confirmed by adding a
+  temporary `outline` rule (done once while validating this pass).
+- The Android emulator (`dsh-test` AVD) needs to be started outside the DSH file sandbox;
+  it is the only way to see the native pill and true safe-area insets.
