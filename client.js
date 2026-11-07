@@ -532,6 +532,20 @@ html[data-ra-layout="phone"][data-ra-tier="compact"] [class*="_crumbs"] {
 html[data-ra-layout="phone"][data-ra-tier="compact"] [data-conversation-tabs] {
   display: none !important;
 }
+/* 更瘦的顶栏：手机上「在资源管理器打开」指向的是电脑上的目录，模式标签只是说明文字，
+   两样都只占宽度。藏掉之后动作行只剩子代理、统计、更多、右栏。 */
+html[data-ra-layout="phone"] [class*="_headerUtilities"] [class*="WgQWqa_split"] {
+  display: none !important;
+}
+html[data-ra-layout="phone"] [class*="_headerActions"] [class^="b06baG_"] {
+  display: none !important;
+}
+/* 隐藏 tabs 之后，DSH 自己的 :not(:has(.tabs)) 不生效（元素还在 DOM，只是 display:none），
+   header 仍保留 76px 的下限。这里把空档收掉，只留动作行的 30px。 */
+html[data-ra-layout="phone"][data-ra-tier="compact"] [class*="_header"]:has([data-conversation-tabs]) {
+  min-height: 0 !important;
+  padding: 8px 12px !important;
+}
 /* 320 上动作行放不下（工作区、状态、统计、更多、右栏会挤成一团，最右的按钮被切）。
    让它横向滚动、子项不收缩：每个按钮保持原宽，最右那颗滑一下就能点到。 */
 html[data-ra-layout="phone"][data-ra-tier="compact"] [class*="_headerActions"] {

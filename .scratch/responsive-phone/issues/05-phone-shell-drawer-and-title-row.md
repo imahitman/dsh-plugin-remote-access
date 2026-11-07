@@ -21,4 +21,7 @@ open.
 - [x] Session tabs stay visible on compact; the header title text is hidden.
 - [x] The Chat/Trajectory row is hidden; the header collapses to its action row.
 - [x] The hamburger and new-session actions still work.
-- [ ] At 320 the action row does not overlap itself and its rightmost control (panel toggle) is reachable. Found overflowing at 320; the row is now `overflow-x: auto` with non-shrinking children, but the captured page may have served a cached client, so it is unverified.
+- [x] The action row is one icon row: the "Open in File Explorer" split (desktop-only), the
+  "Creator mode" label, and the empty tab-row height are gone. Measured header height 76 → 46
+  CSS px; the row keeps subagents, the job status, stats, and more.
+- [ ] At 320 the action row does not overlap itself and its rightmost control is reachable.
