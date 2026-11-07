@@ -1542,8 +1542,14 @@ function startProxy(addr, cfg, up, note, onListening, gate, choice, cacheStats, 
         }
         if (sameSecret(code, gate.accessCode)) {
           note('info', `${peer} unlocked`);
+          // 审计标记要穿过这次 303：`?ra=audit` 的页面在解锁后仍然要采一次几何。
+          let location = '/';
+          try {
+            const asked = new URL(String(req.url ?? '/'), 'http://x').searchParams.get('ra');
+            if (asked === 'audit') location = '/?ra=audit';
+          } catch { /* 解析不了就回根路径 */ }
           res.writeHead(303, {
-            location: '/',
+            location,
             'set-cookie': `${UNLOCK_COOKIE}=${gate.cookieValue}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${30 * 24 * 3600}`,
           });
           res.end();
