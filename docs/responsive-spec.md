@@ -217,7 +217,7 @@ Alternatives kept for reference: (B) move the trigger node with a reconciliation
 | Drawer open | required | required | required | n/a |
 | Right panel open | required | required | required | stock |
 | Keyboard open | required | required | required | n/a |
-| Landscape | required | required | required | stock |
+| Landscape | not supported (portrait only) | not supported | not supported | stock |
 | 200 % text zoom | required | required | required | stock |
 | Dark and light theme | required | required | required | stock |
 
@@ -359,3 +359,6 @@ Severity: **S1** blocks the task, **S2** degrades or misleads, **S3** polish.
    collapse the pill to an edge handle that expands on tap (ticket 10).
 10. **Composer input growth — resolved 2026-11-07.** Cap at `min(8 lines, 40 % of the visual
     viewport)`, then scroll inside; the transcript keeps half the viewport (R-23, ticket 13).
+11. **Orientation — resolved 2026-11-07.** Phone layout targets portrait only. Landscape is not
+    supported, not tested, and carries no acceptance checks; ticket 08 covers 200 % text zoom
+    only.

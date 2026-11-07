@@ -337,8 +337,7 @@ html[data-ra-layout="phone"] {
 html[data-ra-layout="phone"] [data-ra-frame] > [class*="_handle"] { /*strong*/ display: none !important; }
 html[data-ra-layout="phone"] [data-ra-center],
 html[data-ra-layout="phone"] [data-ra-overlay] {
-  /* 键盘打开时用 VisualViewport 的差值把输入区抬起来；键盘关着时这一项是 0 */
-  padding-bottom: calc(env(safe-area-inset-bottom, 0px) + var(--ra-kb-offset, 0px));
+  padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
 /* 关键：手机布局下**关掉框架自己的列宽过渡**。
@@ -528,11 +527,6 @@ html[data-ra-layout="phone"] [data-slot="conversation.composer.bar"] [class*="_p
    QoL 的 tab 容器整条隐藏，省下一枚会截断的胶囊；会话切换仍在抽屉里。 */
 html[data-ra-layout="phone"][data-ra-tier="compact"] .astb-tabs-container {
   display: none !important;
-}
-
-html[data-ra-layout="phone"] [data-slot="conversation.composer.bar"] {
-  /* 横屏键盘盖住输入区时，用 VisualViewport 的差值把整张卡片抬起来；竖屏通常为 0 */
-  transform: translateY(calc(-1 * var(--ra-kb-offset, 0px))) !important;
 }
 
 /* 输入框长文本封顶：一条长草稿不该把对话区挤成一条缝（13 号票）。
@@ -1143,27 +1137,6 @@ html[data-ra-layout="phone"] [class*="_4AI11G_label"] {
         const onResize = () => syncTier();
         window.addEventListener('resize', onResize, { passive: true });
         mediaSources.push(() => window.removeEventListener('resize', onResize));
-      } catch { /* 忽略 */ }
-
-      // 软件键盘：VisualViewport 缩小时把输入区整体抬起来（04 号票）。
-      // 竖屏 adjustResize 会缩窗口，这里通常得到 0；横屏时窗口不缩、键盘直接盖住输入区，
-      // 这个偏移就是唯一的补偿。
-      try {
-        const vv = window.visualViewport;
-        if (vv) {
-          const applyKb = () => {
-            const kb = Math.max(0, window.innerHeight - vv.height - vv.offsetTop);
-            document.documentElement.style.setProperty('--ra-kb-offset', `${Math.round(kb)}px`);
-          };
-          vv.addEventListener('resize', applyKb, { passive: true });
-          vv.addEventListener('scroll', applyKb, { passive: true });
-          applyKb();
-          mediaSources.push(() => {
-            vv.removeEventListener('resize', applyKb);
-            vv.removeEventListener('scroll', applyKb);
-            document.documentElement.style.removeProperty('--ra-kb-offset');
-          });
-        }
       } catch { /* 忽略 */ }
 
       // 从别处回到这个页面时重读一次配置。最常见的路径是：在桌面端把「远程UI布局」改完、再拿起手机看 ——
