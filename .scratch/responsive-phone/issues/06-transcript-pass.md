@@ -13,9 +13,10 @@ the table scrolling inside its box and the code block on one line, cut at the ed
 horizontal scroll. Status ellipsis still needs a long-status capture.
 
 - [x] At 412 a session with a 6-column table and a 120-character code line has no document horizontal scroll.
-- [x] The table scrolls inside its own box (3 of 6 columns visible; the page did not widen).
+- [x] The table scrolls inside its own box (3 of 6 columns visible; the page did not widen; on-device scrollbar in 	ranscript-scrollbars-device.png).
 - [x] Code blocks stay on one line with their own horizontal scroll (`docs/evidence/2026-11-07/transcript-table-code-412.png`).
 - [ ] Status lines end with an ellipsis (flow item + button + label can now shrink; not captured with a long status).
 - [ ] Diagram labels are not clipped at 360.
 - [ ] Images and tool cards verified at 360.
 - [x] The fixture prompt is checked in so the session can be rebuilt.
+
