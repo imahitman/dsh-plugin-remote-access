@@ -550,8 +550,18 @@ html[data-ra-layout="phone"] [data-ra-permission] {
   opacity: 0.85 !important;
 }
 
-/* 2b. 底部统计（03/R-02）
-   compact 上四颗胶囊整条隐藏，收进工具行的一枚图标；点开的浮层由 startStatsButton 填。 */
+/* 2a. 会话权限：官方 picker 在会话里本来就有；窄屏的容器查询只藏标签，不该整颗消失。
+   这里把它钉成图标按钮，留在左侧工具行，和加号同一行。 */
+html[data-ra-layout="phone"] [data-slot="conversation.input.permission"] .dlU_AG_trigger {
+  display: inline-flex !important;
+  max-width: 40px !important;
+  padding: 0 6px !important;
+}
+html[data-ra-layout="phone"] [data-slot="conversation.input.permission"] .dlU_AG_triggerLabel {
+  display: none !important;
+}
+
+/* 2b. 底部统计（03/R-02）   compact 上四颗胶囊整条隐藏，收进工具行的一枚图标；点开的浮层由 startStatsButton 填。 */
 html[data-ra-layout="phone"][data-ra-tier="compact"] [data-composer-dock] { display: none !important; }
 html[data-ra-layout="phone"] [data-ra-stats] {
   display: inline-grid !important;
