@@ -448,7 +448,7 @@ function normalizedPathOf(url) {
 }
 
 /** 极简解锁页：只在手机上调一次，够用就好，不依赖任何外部资源 */
-function unlockPageHtml(hint) {
+function unlockPageHtml(hint, query = '') {
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
@@ -486,7 +486,7 @@ button[disabled]{opacity:.7;cursor:default}
 <div class="card">
 <h1>Enter access code</h1>
 <p class="sub">This device has to unlock once. It then stays unlocked for 30 days.</p>
-<form method="post" action="${UNLOCK_PATH}" autocomplete="off">
+<form method="post" action="${UNLOCK_PATH}${query}" autocomplete="off">
 <label for="code">Access code</label>
 <input id="code" name="code" type="password" inputmode="text" maxlength="12" autofocus required
  autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="go">
@@ -1536,8 +1536,13 @@ function startProxy(addr, cfg, up, note, onListening, gate, choice, cacheStats, 
       readSmallBody(req).then((body) => {
         const code = new URLSearchParams(body).get('code') ?? '';
         if (code === '') {
+          // 保留查询串，否则一次输错就再也带不回审计标记
+          let auditQuery = '';
+          try {
+            if (new URL(String(req.url ?? '/'), 'http://x').searchParams.get('ra') === 'audit') auditQuery = '?ra=audit';
+          } catch { /* 解析不了就不带 */ }
           res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-          res.end(unlockPageHtml('Password cannot be empty'));
+          res.end(unlockPageHtml('Password cannot be empty', auditQuery));
           return;
         }
         if (sameSecret(code, gate.accessCode)) {
@@ -1569,8 +1574,14 @@ function startProxy(addr, cfg, up, note, onListening, gate, choice, cacheStats, 
     const authorized = gate.authorize(req);
     // 没授权 + 是个页面导航 → 给解锁页；其余一律交给 DSH 自己答（保持原来的 401 行为）
     if (!authorized && gate.accessCode && isNavigation(req)) {
+      // 表单默认提交到固定路径，会把 `?ra=audit` 丢掉；把当前的查询串带上，
+      // 解锁后的 303 才能把审计标记传回页面（见下面的 unlock 提交分支）。
+      let auditQuery = '';
+      try {
+        if (new URL(String(req.url ?? '/'), 'http://x').searchParams.get('ra') === 'audit') auditQuery = '?ra=audit';
+      } catch { /* 解析不了就不带 */ }
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
-      res.end(unlockPageHtml(''));
+      res.end(unlockPageHtml('', auditQuery));
       return;
     }
 
