@@ -366,3 +366,8 @@ Severity: **S1** blocks the task, **S2** degrades or misleads, **S3** polish.
 11. **Orientation — resolved 2026-11-07.** Phone layout targets portrait only. Landscape is not
     supported, not tested, and carries no acceptance checks; ticket 08 covers 200 % text zoom
     only.
+12. **Access-mode picker — resolved 2026-11-08.** The dsh-qol `composer-permission` option
+    ("Hide permission dropdown", default on) hides the official trigger with a
+    higher-specificity `!important` rule. The plugin overrides it on phone pages with an
+    equally specific selector, so the official picker stays visible as an icon; it is never
+    duplicated (ticket 11, commit `d0daadd`).
