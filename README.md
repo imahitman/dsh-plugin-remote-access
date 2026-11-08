@@ -725,6 +725,8 @@ client 不碰 `configForms` / `ctx.remote.settings`。
 | `index.js` | 插件 Host 半区（零依赖，只用 `node:` 内置模块）：反向代理、访问门、401 说明页、**本用户配置的唯一读写**（`remote-access-config.json` + `/__remote_access__/config`）；手机端缓存策略（响应头治理 + 用首/尾片段探针替手机判定 304，正文一律不落盘）与 `/__remote_access__/cache` 自检端点；外加给安卓外壳的待答选择状态（`/__remote_access__/notify` 长轮询）与窗口可见性上报路由 |
 | `client.js` | 浏览器半区：设置页参数表单（读写插件自己的配置端点，含「UI 设置」「缓存」两层子菜单）+ 只作用于远程页面的手机布局引擎 + 手机端「回车=换行」+ 远程页面的外观/字号本页投影 + 给安卓外壳的返回键入口 + 本机页面的窗口可见性上报 |
 | `docs/release-notes/` | 每个版本的 GitHub Release 正文（dshmarket 的「更新说明」就是从 Release 正文读的，发布时直接贴） |
+| `docs/README.md` | **文档索引**：先看这里，按「想做什么」找文档 |
+| `.scratch/` | 按票拆分的实现清单（手机布局 01–13、通知），含状态与证据链接 |
 | `cordis.patch.yml` | bundle 的 patch：插入插件行（**不带 config**）、固定选目录器 |
 | `package.json` | 清单（`engines.dsh` / `dsh.bundle.patch` / `exports` / `icon` / `meta`） |
 | `locale/{zh,en}.json` | 插件页显示用的标题与说明 |
