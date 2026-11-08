@@ -528,9 +528,7 @@ public class WatchService extends Service {
           ? "Alerts are off in Settings → Remote access"
           : activityVisible
               ? "You are looking at the app; questions show on the page"
-              : onlyWindowHidden && desktopVisible
-                  ? "The DSH window is open on the desktop; no alert"
-                  : "Alerts appear here when the model needs you";
+              : "Alerts appear here when the model needs you";
       updateOngoing(why);
       return;
     }
