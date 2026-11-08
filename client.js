@@ -599,6 +599,15 @@ html[data-ra-layout="phone"] [data-slot="conversation.input.permission"] .dlU_AG
 html[data-ra-layout="phone"] [data-slot="conversation.input.permission"] .dlU_AG_triggerLabel {
   display: none !important;
 }
+/* QoL 的 composer-permission（默认开）会把「访问模式」触发器整颗藏掉：
+   它的规则是 html[data-qol-composer-permission="on"] [data-composer-card]
+   button[class$="_trigger"][aria-label^="Access mode"]。这条比上面那条 .dlU_AG_trigger
+   更具体，所以之前我们的规则赢不了 —— 真机上的表现就是「会话里没有权限按钮」。
+   这里加上 phone 标记与同一组条件，特异性压过它（2026-11-08）。 */
+html[data-ra-layout="phone"][data-qol-composer-permission="on"] [data-composer-card] button[class$="_trigger"][aria-label^="Access mode"],
+html[data-ra-layout="phone"][data-qol-composer-permission="on"] [data-composer-card] button[class$="_trigger"][aria-label^="访问模式"] {
+  display: inline-flex !important;
+}
 
 /* 2b. 底部统计（03/R-02）   compact 上四颗胶囊整条隐藏，收进工具行的一枚图标；点开的浮层由 startStatsButton 填。 */
 html[data-ra-layout="phone"][data-ra-tier="compact"] [data-composer-dock] { display: none !important; }

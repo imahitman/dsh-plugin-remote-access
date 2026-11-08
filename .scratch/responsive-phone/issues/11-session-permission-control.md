@@ -10,8 +10,12 @@ the plugin adds nothing rather than a control that cannot change the session.
 
 **Blocked by:** 02 (permission menu and preset plumbing), 03 (composer row layout).
 
-**Status:** in progress — CSS added; the picker is present in one captured phone DOM but absent
-in the rendered 412 session, so a probe is needed before calling it done.
+**Status:** in progress — the picker was not hidden by DSH. The `dsh-qol` plugin's
+`composer-permission` option ("Hide permission dropdown", default on) hides exactly that
+trigger through a higher-specificity `!important` rule. The plugin now overrides it on phone
+pages with an equal-but-more-specific selector (2026-11-08). Confirmation in a live phone
+session is pending; the draft capture had no trigger in the DOM because the composer was inert
+(no workspace selected).
 
 - [ ] In a live phone session a shield control opens the official picker; choosing a preset changes the live session.
 - [ ] The control is the official one; the plugin does not add a duplicate.
