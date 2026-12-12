@@ -24,8 +24,8 @@ import tls from 'node:tls';
 import os from 'node:os';
 import fs from 'node:fs';
 import path from 'node:path';
-import { randomBytes, createHash, timingSafeEqual } from 'node:crypto';
-import { pipeline } from 'node:stream';
+import { randomBytes, createHash, createHmac, timingSafeEqual } from 'node:crypto';
+import { pipeline, Transform } from 'node:stream';
 
 /** 拉黑的对端地址 → CIDR 文本（IPv4 用 /32，IPv6 用 /128） */
 export function banCidrOf(peer) {
@@ -48,6 +48,70 @@ export function bannedHostsOf(denyCidrs = []) {
   }
   return hosts;
 }
+
+/**
+ * Wrong-code policy: two misses are free, the third blocks the source address for a while.
+ * The block is timed and lives in memory only — a web page can post the unlock form without
+ * reading the reply, so a permanent, config-persisted ban would be a remote kill switch.
+ */
+const FAILURE_LIMIT = 3;
+const FAILURE_WINDOW_MS = 10 * 60 * 1000;
+const BAN_MS = 15 * 60 * 1000;
+
+/** How soon a coalesced status-file write lands; note() may fire many times per second. */
+const STATUS_FLUSH_MS = 250;
+/** Largest body an unauthenticated request may push through the proxy. */
+const UNAUTHORIZED_BODY_MAX = 1024 * 1024;
+
+/** Keys whose change needs the listener re-attached: binding, upstream, limits. */
+const RESTART_KEYS = new Set([
+  'enabled',
+  'allowCidrs',
+  'denyCidrs',
+  'listen',
+  'port',
+  'maxConnections',
+  'allowWebSocket',
+  'upstream',
+  'rewriteHost',
+  'forwardClientHeaders',
+  'timeoutMs',
+  // The proxy captures this config object when it starts, so the cache keys must re-mount
+  // the listener too — otherwise a saved cache change would never take effect.
+  'cacheEnabled',
+  'cacheTtlMinutes',
+  'cacheProbe',
+  'cacheOverrideNoStore',
+  'cacheFullRange',
+  // Mirror listeners are built from these, so a change has to tear them down.
+  'loopbackLinks',
+  'loopbackPorts',
+  'loopbackMaxPorts',
+  'loopbackIdleMinutes',
+]);
+
+/**
+ * The keys a remote settings page may change. Everything else — networking, upstream, the
+ * port, the allow and deny lists, credentials — is edited on the computer only.
+ */
+const REMOTE_EDITABLE_KEYS = new Set([
+  'remoteLayout',
+  'phoneEnterNewline',
+  'notifyOnChoice',
+  'notifyOnlyWhenWindowHidden',
+  'notifyOnFinish',
+  'remoteTheme',
+  'remoteFontSize',
+  'remoteTranscriptView',
+  'remoteDeveloperTools',
+  'remotePerformanceUsage',
+  'cacheEnabled',
+  'cacheTtlMinutes',
+  'cacheProbe',
+  'cacheOverrideNoStore',
+  'cacheFullRange',
+  'logLevel',
+]);
 
 // 配置不走 DSH 的 Config 树（也就不需要 schemastery）：
 // 所有参数只存在本用户的 remote-access-config.json 里，见下面的「本用户配置」一节。
@@ -85,6 +149,13 @@ const DEFAULTS = {
   cacheProbe: true,
   cacheOverrideNoStore: false,
   cacheFullRange: false,
+  // Loopback link passthrough: off until the computer's owner turns it on, because it
+  // reaches services this plugin knows nothing about.
+  loopbackLinks: false,
+  /** Empty = every port. A list here is the allowlist of ports a phone may reach. */
+  loopbackPorts: [],
+  loopbackMaxPorts: 8,
+  loopbackIdleMinutes: 30,
   logLevel: 'info',
 };
 
@@ -179,6 +250,15 @@ function normalizeConfig(rawIn) {
   c.remoteTranscriptView = pickUiOne(c.remoteTranscriptView, ['default', 'compact', 'standard', 'detailed', 'verbose']);
   c.remoteDeveloperTools = pickUiOne(c.remoteDeveloperTools, ['default', 'on', 'off']);
   c.remotePerformanceUsage = pickUiOne(c.remotePerformanceUsage, ['default', 'compact', 'detailed']);
+  // 回环链接透传只认显式开启：这条路径把手机带到本机别的服务上，默认不该存在。
+  c.loopbackLinks = c.loopbackLinks === true;
+  c.loopbackPorts = asArray(unwrap(c.loopbackPorts))
+    .map((raw) => Number(unwrap(raw)))
+    .filter((port) => Number.isInteger(port) && port > 0 && port <= 65535);
+  const maxPorts = Number(unwrap(c.loopbackMaxPorts));
+  c.loopbackMaxPorts = Number.isInteger(maxPorts) && maxPorts >= 1 && maxPorts <= 32 ? maxPorts : DEFAULTS.loopbackMaxPorts;
+  const idle = Number(unwrap(c.loopbackIdleMinutes));
+  c.loopbackIdleMinutes = Number.isInteger(idle) && idle >= 1 && idle <= 1440 ? idle : DEFAULTS.loopbackIdleMinutes;
   c.logLevel = ['silent', 'info', 'debug'].includes(String(c.logLevel)) ? String(c.logLevel) : 'info';
   return c;
 }
@@ -190,17 +270,17 @@ function statusPathOf(cfg) {
 }
 
 /**
- * 放行 cookie 的密钥：落盘持久化，**故意**与 accessCode 解耦 ——
- * 改密码（甚至重启 DSH）都不会把已经进来的手机踢出去。想强制所有人重新输密码，删掉这个文件。
+ * 解锁 cookie 的签名密钥材料（落盘持久化）。签名密钥由它**与当前 accessCode** 一起派生：
+ * 改密码 = 撤销所有设备，删掉这个文件也一样。重启 DSH 不影响已签发的 cookie。
  */
-function secretPathOf(cfg) {
-  const statusPath = statusPathOf(cfg);
-  const dir = statusPath ? path.dirname(statusPath) : path.dirname(defaultStatusFile());
-  return path.join(dir, 'remote-access-secret');
+function secretPathOf() {
+  // Always beside the default status file under DSH_HOME. `urlFile` is part of the config,
+  // so deriving this directory from it let a config write move the unlock-cookie key.
+  return path.join(path.dirname(defaultStatusFile()), 'remote-access-secret');
 }
 
 function loadSecret(cfg) {
-  const file = secretPathOf(cfg);
+  const file = secretPathOf();
   try {
     const saved = fs.readFileSync(file, 'utf8').trim();
     if (/^[0-9a-f]{32,}$/i.test(saved)) return saved;
@@ -295,6 +375,75 @@ export function parseUpstream(spec) {
 }
 
 /**
+ * Whether an upstream host is this machine.
+ *
+ * The proxy appends the instance ticket to authorized requests, so an upstream that is not
+ * loopback is a place that credential can leak to. The upstream is therefore pinned to
+ * loopback rather than trusted because the config says so.
+ */
+export function isLoopbackHost(host) {
+  const h = String(host ?? '').trim().toLowerCase().replace(/^\[(.*)\]$/, '$1');
+  if (h === 'localhost' || h === '::1' || h === '0:0:0:0:0:0:0:1') return true;
+  if (h.startsWith('::ffff:')) {
+    const mapped = h.slice(7);
+    return net.isIP(mapped) === 4 && mapped.startsWith('127.');
+  }
+  // Must be an actual IPv4 literal: `127.evil.com` starts with 127. but is a DNS name.
+  return net.isIP(h) === 4 && h.startsWith('127.');
+}
+
+/**
+ * Same-origin admission for the POST endpoints a browser can drive: the unlock form, the
+ * remote config page and the geometry audit. A cross-site page can post an urlencoded form
+ * without reading the reply, so the reply is not what needs protecting — the ban this form
+ * can trigger, and the config it can move, are.
+ *
+ * - `Sec-Fetch-Site: cross-site` is always refused.
+ * - `Origin`, when a browser sends it (all modern browsers do on POST), must name the
+ *   request's own authority; a mismatch is refused.
+ * - No `Origin` and no `Sec-Fetch-Site` means a non-browser client (curl, the Android
+ *   shell). A web page cannot omit Origin on a POST, so that request is not forgeable.
+ */
+function sameOriginOf(req) {
+  const site = String(req.headers['sec-fetch-site'] ?? '').toLowerCase();
+  if (site === 'cross-site') return { ok: false, why: 'Sec-Fetch-Site: cross-site' };
+  const origin = req.headers.origin;
+  if (origin === undefined) return { ok: true };
+  const host = String(req.headers.host ?? '');
+  if (!host) return { ok: false, why: 'no Host header to compare against Origin' };
+  // A browser that sends Origin also sends Sec-Fetch-Site. Without it, the client may be an
+  // old browser, and Origin can only be trusted when the authority is an address literal:
+  // a name that resolves to this listener (DNS rebinding, hosts entry) is refused.
+  if (site === '') {
+    const bare = host.startsWith('[')
+      ? host.replace(/^\[([^\]]+)\](?::\d+)?$/, '$1')
+      : host.replace(/:\d+$/, '');
+    if (net.isIP(bare) === 0 && bare.toLowerCase() !== 'localhost') {
+      return { ok: false, why: `Host ${host} is a name, and no Sec-Fetch-Site header vouches for the page` };
+    }
+  }
+  let parsed;
+  try {
+    parsed = new URL(String(origin));
+  } catch {
+    return { ok: false, why: 'unparseable Origin' };
+  }
+  const expected = `${parsed.protocol}//${host}`;
+  if (String(origin) !== expected) return { ok: false, why: `Origin ${origin} is not ${expected}` };
+  return { ok: true };
+}
+
+/** HTML-escape a value interpolated into a server-rendered page. */
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+/**
  * 探测本机 DSH 界面的地址。
  *
  * 0.2.1 的桌面端改成「系统分配端口」，不再固定 19387；因此 auto 优先读
@@ -311,13 +460,28 @@ export function resolveUpstream(ctx, cfg, note) {
     note('debug', `Failed to enumerate ctx keys: ${err?.message}`);
   }
 
+  /** An auto-detected upstream must be this machine too: the ticket only goes to loopback. */
+  const acceptAuto = (parsed, source) => {
+    if (!parsed) return null;
+    if (!isLoopbackHost(parsed.host)) {
+      note('warn', `upstream: ${source} points at ${parsed.host}, which is not loopback; ignored`);
+      return null;
+    }
+    return parsed;
+  };
+
   if (cfg.upstream && cfg.upstream !== 'auto') {
     const parsed = parseUpstream(cfg.upstream);
-    if (parsed) {
+    if (parsed && !isLoopbackHost(parsed.host)) {
+      // The proxy hands the instance ticket to its upstream, so that upstream must be this
+      // machine. An off-machine target is refused rather than silently trusted.
+      note('warn', `upstream: ${parsed.host} is not a loopback address, so it is ignored — this plugin only fronts the DSH on this machine; falling back to auto-detect`);
+    } else if (parsed) {
       note('info', `upstream: using explicit config ${parsed.protocol}//${parsed.host}:${parsed.port}`);
       return parsed;
+    } else {
+      note('warn', `upstream: config could not be parsed (${cfg.upstream}), falling back to auto-detect`);
     }
-    note('warn', `upstream: config could not be parsed (${cfg.upstream}), falling back to auto-detect`);
   }
 
   for (const name of ['webStartup', 'webServer', 'webRuntime', 'webApp', 'web']) {
@@ -335,9 +499,10 @@ export function resolveUpstream(ctx, cfg, note) {
     try {
       const origin = typeof svc?.getOrigin === 'function' ? svc.getOrigin() : svc?.origin;
       const parsed = typeof origin === 'string' ? parseUpstream(origin) : null;
-      if (parsed) {
+      const accepted = acceptAuto(parsed, `ctx.${name}.getOrigin()`);
+      if (accepted) {
         note('debug', `probe ctx.${name}.getOrigin(): ${origin}`);
-        return parsed;
+        return accepted;
       }
     } catch (err) {
       note('debug', `probe ctx.${name}.getOrigin() failed: ${err?.message}`);
@@ -364,16 +529,27 @@ export function resolveUpstream(ctx, cfg, note) {
     if (!/^DSH_.*URL$/i.test(k) || typeof v !== 'string') continue;
     const parsed = parseUpstream(v);
     note('debug', `probe $${k}=${v}`);
-    if (parsed) return parsed;
+    const accepted = acceptAuto(parsed, `$${k}`);
+    if (accepted) return accepted;
   }
   return null;
 }
 
 // ---------------------------------------------------------------- 反向代理
 
-/** 解锁页路径与我们的放行 cookie 名（cookie 密钥落盘持久化，改密码不会把人踢下线） */
+/** 解锁页路径与放行 cookie 名（密钥落盘，改密码会撤销所有设备） */
 const UNLOCK_PATH = '/__remote_access__/unlock';
 const UNLOCK_COOKIE = 'dsh-ra-ok';
+/**
+ * One unlock cookie now carries its own issue time and a per-device nonce, and the server
+ * enforces the lifetime. The browser's Max-Age follows it but is not trusted.
+ * `RA_UNLOCK_TTL_MS` exists for the tests; leave it unset in normal use.
+ */
+const UNLOCK_TTL_MS = (() => {
+  const raw = Number(process.env.RA_UNLOCK_TTL_MS ?? NaN);
+  return Number.isFinite(raw) && raw > 0 ? raw : 30 * 24 * 60 * 60 * 1000;
+})();
+const UNLOCK_COOKIE_VERSION = 'v2';
 
 /**
  * 取一个具名 cookie 的值。
@@ -408,6 +584,11 @@ function sameSecret(a, b) {
   );
 }
 
+/** HMAC-SHA256 of a short string, hex. Signs unlock cookies. */
+function hmacHex(key, data) {
+  return createHmac('sha256', key).update(String(data)).digest('hex');
+}
+
 /** 安卓外壳轮询「有没有选择在等我」的端点（由本插件的代理自己回答，不落到上游） */
 const NOTIFY_PATH = '/__remote_access__/notify';
 /** 本机 DSH 页面回报「窗口此刻可见吗」的端点（注册在上游 webServer 上，只有本机能直接打到） */
@@ -431,6 +612,32 @@ const PERMISSION_PATH = '/__remote_access__/permission';
 const AUDIT_PATH = '/__remote_access__/audit';
 /** 本插件自己的命名空间前缀：落在这里的请求绝不能转发给上游 */
 const PLUGIN_PREFIX = '/__remote_access__';
+
+// ---------------------------------------------------------------- 回环链接透传
+//
+// A chat link written as `http://127.0.0.1:<port>/…` names *this computer*. On a remote
+// page it resolves against the phone's own loopback, so it can only work if this proxy
+// serves it. One listener per target port, bound on the same interface the page came in
+// on, keeps the proxied page on a real origin — absolute paths, cookies and WebSockets
+// behave as they would on the desk, which a path prefix under the remote entry cannot do.
+const LOOP_MINT_PATH = `${PLUGIN_PREFIX}/loop`;
+/** First request on a mirror listener: trades the minted token for a cookie, then redirects. */
+const LOOP_OPEN_PATH = '/__ra_loop_open__';
+const LOOP_COOKIE = 'dsh-ra-loop';
+const LOOP_COOKIE_VERSION = 'v1';
+/**
+ * How long one mirror origin stays usable after a link was opened. It is a bearer cookie
+ * for a local service, so it is deliberately shorter than the unlock cookie.
+ * `RA_LOOP_TTL_MS` exists for the tests; leave it unset in normal use.
+ */
+const LOOP_TTL_MS = (() => {
+  const raw = Number(process.env.RA_LOOP_TTL_MS ?? NaN);
+  return Number.isFinite(raw) && raw > 0 ? raw : 12 * 60 * 60 * 1000;
+})();
+/** Hop-by-hop headers never cross a proxy hop. */
+const HOP_BY_HOP = new Set([
+  'connection', 'proxy-connection', 'keep-alive', 'transfer-encoding', 'upgrade', 'te', 'trailer',
+]);
 
 /**
  * Normalized request path, using the same rule as DSH's own router
@@ -494,7 +701,7 @@ button[disabled]{opacity:.7;cursor:default}
 </form>
 <div class="err">${hint}</div>
 </div>
-<div class="foot">The code is on the computer under Settings → Remote Access → Access code. One wrong entry temporarily blocks this device.</div>
+<div class="foot">The code is on the computer under Settings → Remote Access → Access code. Three wrong entries block this device for 15 minutes.</div>
 <script>var f=document.querySelector('form');f.addEventListener('submit',function(){var b=document.getElementById('go');
 b.disabled=true;b.textContent='Verifying…';});document.getElementById('code').focus();</script>
 </main></body></html>`;
@@ -544,7 +751,7 @@ a{color:#60a5fa}
   <li>${how}</li>
   <li>Do not reuse URLs from older tabs; open the one you just copied.</li>
 </ol>
-<p class="hint">Status file (this machine): <code>${statusPath || '&lt;DSH_HOME&gt;/remote-access-url.txt'}</code><br>
+<p class="hint">Status file (this machine): <code>${escapeHtml(statusPath || '<DSH_HOME>/remote-access-url.txt')}</code><br>
 This page is generated by dsh-plugin-remote-access. It only explains what happened; it does not authorize any request.</p>
 <p><a href="/">Try again</a></p>
 </main></body></html>`;
@@ -556,16 +763,21 @@ function readSmallBody(req, limit = 2048) {
   return new Promise((resolve, reject) => {
     let size = 0;
     const chunks = [];
+    let tooLarge = false;
     req.on('data', (chunk) => {
+      if (tooLarge) return; // keep draining, so the caller can still write a clean reply
       size += chunk.length;
       if (size > limit) {
+        tooLarge = true;
+        chunks.length = 0;
         reject(new Error('body too large'));
-        req.destroy();
         return;
       }
       chunks.push(chunk);
     });
-    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    req.on('end', () => {
+      if (!tooLarge) resolve(Buffer.concat(chunks).toString('utf8'));
+    });
     req.on('error', reject);
   });
 }
@@ -579,8 +791,9 @@ function upstreamHeaders(headers, up, cfg, peer) {
     if (h.origin !== undefined) h.origin = `${scheme}://${up.host}:${up.port}`;
   }
   if (cfg.forwardClientHeaders) {
-    h['x-forwarded-proto'] = 'http';
-    h['x-forwarded-for'] = headers['x-forwarded-for'] ? `${headers['x-forwarded-for']}, ${peer}` : peer;
+    // We are the first hop: a client-supplied X-Forwarded-For would be a claim, not a fact.
+    h['x-forwarded-for'] = peer;
+    h['x-forwarded-proto'] = up.protocol === 'https:' ? 'https' : 'http';
   } else {
     delete h['x-forwarded-for'];
     delete h['x-forwarded-proto'];
@@ -1112,6 +1325,7 @@ export function createChoiceCenter(now = () => Date.now()) {
 
   return {
     track,
+    trackApproval,
     reportFinish,
     reportDesktop,
     reportPhone,
@@ -1126,6 +1340,197 @@ export function createChoiceCenter(now = () => Date.now()) {
       return () => waiters.delete(fn);
     },
   };
+}
+
+// ---------------------------------------------------------------- 回环镜像监听
+//
+// The remote entry fronts one upstream (the DSH UI). A loopback link needs a different
+// upstream, so it gets a listener of its own. Two properties matter:
+//   * it keeps the target's real paths (`/src/main.tsx`, `/@vite/client`), because the
+//     browser treats the mirror as the page's own origin;
+//   * it is gated by a cookie minted only through the (already gated) remote entry, so a
+//     port is not reachable simply because the plugin is on.
+// The cookie is bound to one scheme+port, so a token for 5173 cannot open 8080.
+
+/** Replace the target's own origin in a header value (Location, Referer) with the mirror's. */
+function rewriteToMirrorOrigin(value, target, mirrorOrigin) {
+  const text = String(value ?? '');
+  if (!text) return text;
+  const origins = [
+    `${target.protocol}//${target.host}:${target.port}`,
+    `${target.protocol}//${target.host === '127.0.0.1' ? 'localhost' : '127.0.0.1'}:${target.port}`,
+  ];
+  for (const origin of origins) {
+    if (text.startsWith(origin)) return mirrorOrigin + text.slice(origin.length);
+  }
+  return text;
+}
+
+/** Cookies forwarded to the target: everything except our own mirror credential. */
+function withoutLoopCookie(header) {
+  return String(header ?? '')
+    .split(';')
+    .map((part) => part.trim())
+    .filter((part) => part !== '' && !part.startsWith(`${LOOP_COOKIE}=`))
+    .join('; ');
+}
+
+function loopForwardHeaders(headers, target, peer) {
+  const h = { ...headers };
+  for (const name of HOP_BY_HOP) delete h[name];
+  const scheme = target.protocol === 'https:' ? 'https' : 'http';
+  h.host = `${target.host}:${target.port}`;
+  if (h.origin !== undefined) h.origin = `${scheme}://${target.host}:${target.port}`;
+  if (h.referer !== undefined) {
+    try {
+      const ref = new URL(String(h.referer));
+      h.referer = `${scheme}://${target.host}:${target.port}${ref.pathname}${ref.search}`;
+    } catch { delete h.referer; }
+  }
+  const cookies = withoutLoopCookie(headers.cookie);
+  if (cookies) h.cookie = cookies;
+  else delete h.cookie;
+  h['x-forwarded-for'] = peer;
+  h['x-forwarded-proto'] = target.protocol === 'https:' ? 'https' : 'http';
+  return h;
+}
+
+/**
+ * One mirror listener for one loopback target.
+ *
+ * @param addr      interface to bind (the address the page is already using)
+ * @param cfg       current config
+ * @param target    `{ protocol, host, port }` — always a loopback literal
+ * @param note      logger
+ * @param hooks     `{ allowed(peer), handshake(req,res), authorized(req), onListening(port), onError(err) }`
+ * @returns the server (already listening or about to)
+ */
+function startLoopMirror(addr, cfg, target, note, hooks) {
+  const mirrorOriginOf = (req) => `http://${String(req.headers.host ?? `${addr}:${target.port}`)}`;
+  const fail = (res, code, text) => {
+    try {
+      if (!res.headersSent) res.writeHead(code, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
+      res.end(text);
+    } catch { /* 下游已经断了 */ }
+  };
+
+  const handle = (req, res) => {
+    try {
+      const peer = bareIp(req.socket.remoteAddress);
+      if (!hooks.allowed(peer)) {
+        note('debug', `Loopback mirror: rejected ${peer} → 403`);
+        fail(res, 403, '403 forbidden: peer not allowed\n');
+        return;
+      }
+      let pathname = '/';
+      try {
+        pathname = normalizedPathOf(req.url);
+      } catch {
+        fail(res, 400, '400 bad request\n');
+        return;
+      }
+      if (pathname === LOOP_OPEN_PATH && (req.method === 'GET' || req.method === 'HEAD')) {
+        hooks.handshake(req, res);
+        return;
+      }
+      if (!hooks.authorized(req)) {
+        fail(res, 401, '401 unauthorized: open this link again from the DSH page\n');
+        return;
+      }
+
+      const headers = loopForwardHeaders(req.headers, target, peer);
+      const secure = target.protocol === 'https:';
+      const request = (secure ? https : http).request({
+        host: target.host,
+        port: target.port,
+        method: req.method,
+        path: req.url,
+        headers,
+        timeout: cfg.timeoutMs > 0 ? cfg.timeoutMs : 0,
+        ...(secure ? { rejectUnauthorized: false } : {}),
+      }, (upRes) => {
+        try { upRes.socket?.setTimeout?.(0); } catch { /* 没有 socket 就算了 */ }
+        const out = { ...upRes.headers };
+        for (const name of HOP_BY_HOP) delete out[name];
+        const mirrorOrigin = mirrorOriginOf(req);
+        if (out.location !== undefined) out.location = rewriteToMirrorOrigin(out.location, target, mirrorOrigin);
+        // The handshake token never reaches the target page as a Referer.
+        out['referrer-policy'] = 'no-referrer';
+        res.writeHead(upRes.statusCode ?? 502, out);
+        upRes.pipe(res);
+      });
+      request.on('timeout', () => request.destroy(new Error('timeout waiting for the local service')));
+      request.on('error', (err) => {
+        note('debug', `Loopback mirror ${target.port}: ${err?.message}`);
+        fail(res, 502, `502 bad gateway: nothing answered on 127.0.0.1:${target.port}\n`);
+      });
+      res.on('close', () => { try { request.destroy(); } catch { /* 已经断了 */ } });
+      req.pipe(request);
+    } catch (err) {
+      note('error', `Loopback mirror exception (caught): ${err?.stack ?? err}`);
+      fail(res, 500, '500 internal proxy error\n');
+    }
+  };
+
+  const server = http.createServer(handle);
+  server.on('upgrade', (req, socket, head) => {
+    try {
+      const peer = bareIp(socket.remoteAddress);
+      if (!hooks.allowed(peer) || !hooks.authorized(req)) {
+        try { socket.destroy(); } catch { /* 已经断了 */ }
+        return;
+      }
+      const headers = loopForwardHeaders(req.headers, target, peer);
+      let raw = `${req.method} ${req.url} HTTP/1.1\r\n`;
+      for (const [k, v] of Object.entries(headers)) {
+        if (v === undefined) continue;
+        raw += `${k}: ${Array.isArray(v) ? v.join(', ') : v}\r\n`;
+      }
+      raw += '\r\n';
+      const onConnect = (up) => {
+        try {
+          up.write(raw);
+          if (head && head.length) up.write(head);
+          socket.pipe(up);
+          up.pipe(socket);
+        } catch (err) {
+          note('error', `Loopback mirror upgrade (caught): ${err?.stack ?? err}`);
+          try { up.destroy(); } catch { /* 已经断了 */ }
+          try { socket.destroy(); } catch { /* 已经断了 */ }
+        }
+      };
+      const up = target.protocol === 'https:'
+        ? tls.connect({ host: target.host, port: target.port, rejectUnauthorized: false }, () => onConnect(up))
+        : net.connect(target.port, target.host, () => onConnect(up));
+      up.on('error', () => { try { socket.destroy(); } catch { /* 已经断了 */ } });
+      socket.on('error', () => { try { up.destroy(); } catch { /* 已经断了 */ } });
+    } catch (err) {
+      note('error', `Loopback mirror upgrade exception (caught): ${err?.stack ?? err}`);
+      try { socket.destroy(); } catch { /* 已经断了 */ }
+    }
+  });
+  /**
+   * Bind on the target's own port number when possible: the mirror origin then differs from
+   * the desk origin only in the host, so links inside the page keep working untouched.
+   * A port already taken on this interface falls back to a free one.
+   */
+  let fellBack = false;
+  server.on('error', (err) => {
+    if (!fellBack && err?.code === 'EADDRINUSE' && target.port !== 0) {
+      fellBack = true;
+      note('debug', `Loopback mirror: port ${target.port} is taken on ${addr}; using a free port`);
+      try { server.close(); } catch { /* 已关闭 */ }
+      try { server.listen({ host: addr, port: 0 }); } catch { /* 由 error 兜底 */ }
+      return;
+    }
+    hooks.onError(err);
+  });
+  server.on('listening', () => {
+    const actual = server.address();
+    hooks.onListening(actual && typeof actual === 'object' ? actual.port : 0);
+  });
+  server.listen({ host: addr, port: target.port });
+  return server;
 }
 
 /**
@@ -1487,7 +1892,7 @@ function startProxy(addr, cfg, up, note, onListening, gate, choice, cacheStats, 
         deny(res, 404, '404 not found\n');
         return;
       }
-      opts.config(req, res);
+      opts.config(req, res, { remote: true });
       return;
     }
 
@@ -1498,11 +1903,10 @@ function startProxy(addr, cfg, up, note, onListening, gate, choice, cacheStats, 
         res.end(JSON.stringify({ ok: false, error: 'unauthorized' }));
         return;
       }
-      if (typeof opts.permission !== 'function') {
-        deny(res, 404, '404 not found\n');
-        return;
-      }
-      await opts.permission(req, res);
+      // The default preset is host-wide: a session started on the computer inherits it too.
+      // A page that arrived over the network does not get to move it.
+      res.writeHead(403, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+      res.end(JSON.stringify({ ok: false, error: 'the default permission preset is changed on the computer only' }));
       return;
     }
 
@@ -1522,6 +1926,22 @@ function startProxy(addr, cfg, up, note, onListening, gate, choice, cacheStats, 
       return;
     }
 
+    // A loopback link on the phone: answer where it can be opened, and start that listener
+    // on first use. Gated strictly, because the answer is the door to another local service.
+    if (pathname === LOOP_MINT_PATH) {
+      if (!(await gate.authorizeStrict(req))) {
+        res.writeHead(401, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+        res.end(JSON.stringify({ ok: false, error: 'unauthorized' }));
+        return;
+      }
+      if (typeof opts.loopMint !== 'function') {
+        deny(res, 404, '404 not found\n');
+        return;
+      }
+      await opts.loopMint(req, res);
+      return;
+    }
+
     // Anything else under the plugin namespace is ours. Forwarding it would let the
     // upstream's own registration of `/presence` (window visibility) be reached without
     // the gate, and any future route would inherit the same hole. The unlock endpoint
@@ -1531,8 +1951,24 @@ function startProxy(addr, cfg, up, note, onListening, gate, choice, cacheStats, 
       return;
     }
 
-    // 解锁提交：一次不过就拉黑
+    // 解锁端点是 POST-only：GET 落到这里会被当作普通路径转给上游，
+    // 而上游将来若在这个路径上挂了路由，就等于绕过访问门。
+    if (pathname === UNLOCK_PATH && req.method !== 'POST') {
+      deny(res, 405, '405 method not allowed\n');
+      return;
+    }
+
+    // 解锁提交：先过同源检查，再计次数（连错三次封 15 分钟，只记在内存里）
     if (req.method === 'POST' && pathname === UNLOCK_PATH && gate.accessCode) {
+      const crossOrigin = sameOriginOf(req);
+      if (!crossOrigin.ok) {
+        // Drain the body before answering: an unread POST body stays in the keep-alive socket
+        // and the next request on it parses as garbage.
+        req.resume();
+        note('warn', `Refused a cross-origin unlock POST from ${peer}: ${crossOrigin.why}`);
+        deny(res, 403, '403 forbidden: cross-origin unlock attempt\n');
+        return;
+      }
       readSmallBody(req).then((body) => {
         const code = new URLSearchParams(body).get('code') ?? '';
         if (code === '') {
@@ -1547,6 +1983,9 @@ function startProxy(addr, cfg, up, note, onListening, gate, choice, cacheStats, 
         }
         if (sameSecret(code, gate.accessCode)) {
           note('info', `${peer} unlocked`);
+          // A successful unlock clears the wrong-code counter: two typos and a good login
+          // must not leave a third typo able to block the device.
+          gate.clearFailures(peer);
           // 审计标记要穿过这次 303：`?ra=audit` 的页面在解锁后仍然要采一次几何。
           let location = '/';
           try {
@@ -1555,15 +1994,24 @@ function startProxy(addr, cfg, up, note, onListening, gate, choice, cacheStats, 
           } catch { /* 解析不了就回根路径 */ }
           res.writeHead(303, {
             location,
-            'set-cookie': `${UNLOCK_COOKIE}=${gate.cookieValue}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${30 * 24 * 3600}`,
+            'set-cookie': `${UNLOCK_COOKIE}=${gate.mintCookie()}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${Math.floor(UNLOCK_TTL_MS / 1000)}`,
           });
           res.end();
           return;
         }
-        const blocked = () => deny(res, 403, '403 forbidden: wrong code, this address is now blocked\n');
-        // 拉黑会尝试写进「排除的网段」，所以等它落盘再回执（失败原因由 ban 自己写进状态文件）
-        gate.ban(peer).then(blocked, blocked);
-      }).catch(() => deny(res, 400, '400 bad request\n'));
+        const reply = (result) => {
+          if (result?.banned) {
+            deny(res, 403, `403 forbidden: wrong code — this address is blocked for ${Math.round(BAN_MS / 60000)} minutes\n`);
+            return;
+          }
+          deny(res, 403, `403 forbidden: wrong code (attempt ${result?.count ?? 1} of ${FAILURE_LIMIT})\n`);
+        };
+        gate.ban(peer).then(reply, () => deny(res, 403, '403 forbidden: wrong code\n'));
+      }).catch(() => {
+        // Terminal guard: deny() writes the response, and a throw here would be an
+        // unhandled rejection — the class of failure that takes the host down.
+        try { deny(res, 400, '400 bad request\n'); } catch { try { res.destroy(); } catch { /* 已经断了 */ } }
+      });
       return;
     }
 
@@ -1585,6 +2033,17 @@ function startProxy(addr, cfg, up, note, onListening, gate, choice, cacheStats, 
       return;
     }
 
+    // An unauthenticated peer still reaches the upstream (DSH answers 401), but it must not
+    // stream an arbitrarily large body through this process while it is unauthenticated.
+    if (!authorized && req.method !== 'GET' && req.method !== 'HEAD') {
+      const declared = Number(req.headers['content-length'] ?? NaN);
+      if (Number.isFinite(declared) && declared > UNAUTHORIZED_BODY_MAX) {
+        req.resume();
+        deny(res, 413, '413 payload too large: unlock with the access code before uploading this\n');
+        return;
+      }
+    }
+
     const options = {
       host: up.host,
       port: up.port,
@@ -1601,6 +2060,9 @@ function startProxy(addr, cfg, up, note, onListening, gate, choice, cacheStats, 
 
     const failUpstream = (err) => {
       note('debug', `Upstream request failed: ${err?.message}`);
+      // A response we already finished (a 413 from the body limiter, say) must not be
+      // destroyed from here: the client would see a truncated reply instead of the status.
+      if (res.writableEnded || res.destroyed) return;
       // 响应头已经发出去时 writeHead 会抛错（以前被吞掉），而 res 既不 end 也不 destroy，
       // 手机端就一直挂着等 —— 这里明确收尾：要么回 502，要么把这条残缺响应掐掉让浏览器自己重试。
       if (res.headersSent) {
@@ -1903,11 +2365,42 @@ function startProxy(addr, cfg, up, note, onListening, gate, choice, cacheStats, 
       upReq.destroy(new Error('upstream timeout'));
     });
     upReq.on('error', (err) => { finishTraffic(false); failUpstream(err); });
-    req.pipe(upReq);
     // 入向字节（上传、JSON RPC 也有量）：监听挂在 pipe 之后，理由与上面一样。
     // ⚠️ **不要**在这里挂 `req.on('end'/'close')` 去结账：GET 的请求体是空的，会**立刻** end，
     // 于是账在正文还没发出去时就结掉了（字节数全是 0）。结账只由响应那一侧负责。
     req.on('data', countIn);
+
+    if (authorized) {
+      req.pipe(upReq);
+    } else {
+      // Unauthenticated body cap. `req.pipe(upReq)` forwards each chunk before any listener
+      // sees it, so a plain `data` counter is too late — the bytes are already upstream. A
+      // Transform in front of the upstream stops the chunk that would cross the limit.
+      let sent = 0;
+      const limiter = new Transform({
+        transform(chunk, _enc, cb) {
+          sent += chunk?.length ?? 0;
+          if (sent > UNAUTHORIZED_BODY_MAX) {
+            cb(new Error('unauthenticated body too large'));
+            return;
+          }
+          cb(null, chunk);
+        },
+      });
+      limiter.on('error', (err) => {
+        note('warn', `${peer}: unauthenticated request body cut at ${UNAUTHORIZED_BODY_MAX} bytes (${err?.message})`);
+        try { req.unpipe(limiter); } catch { /* 已经断了 */ }
+        try { upReq.destroy(); } catch { /* 已经断了 */ }
+        try { req.resume(); } catch { /* 已经断了 */ }
+        if (!res.headersSent) {
+          try {
+            res.writeHead(413, { 'content-type': 'text/plain; charset=utf-8', connection: 'close' });
+            res.end('413 payload too large: unlock with the access code before uploading this\n');
+          } catch { /* 已经断了 */ }
+        }
+      });
+      req.pipe(limiter).pipe(upReq);
+    }
   }
 
   server.on('connection', (socket) => {
@@ -2051,7 +2544,7 @@ function startProxy(addr, cfg, up, note, onListening, gate, choice, cacheStats, 
  * 「页面导航被 DSH 拒了（401）」时的收尾。
  *
  * 分两种情况，都不降低鉴权：
- *   * 设了解锁密码 → 回解锁页（凭据过期就重新输一次；密码错一次仍然拉黑）；
+ *   * 设了解锁密码 → 回解锁页（凭据过期就重新输一次；连错三次封 15 分钟）；
  *   * 没设密码 → 回我们自己的中文说明页，讲清「票是旧的 / 根本没带票」和去哪儿拿当前那张。
  *
  * 只接管「地址栏导航」：子资源与 RPC 的 401 保持原样（前端按 JSON/文本自己处理），
@@ -2273,9 +2766,11 @@ function verifyDshCookie(up, cookie, hostHeader) {
         ...tlsOptionsOf(up),
       }, (res) => {
         const status = res.statusCode ?? 0;
-        // 只有 2xx/3xx 才算「上游认了」。404/5xx 是「现在不知道」，不能当放行。
-        const ok = status >= 200 && status < 400;
-        const definitive = ok || status === 401 || status === 403;
+        // 404/5xx 是「现在不知道」，不能当放行；3xx 也不算（见下）。
+        // Only a 2xx means the upstream accepted the cookie. A 3xx is a redirect to a
+        // login page: treating it as acceptance let any `dsh-auth-*` name pass the gate.
+        const ok = status >= 200 && status < 300;
+        const definitive = ok || status === 401 || status === 403 || (status >= 300 && status < 400);
         res.resume();
         res.on('end', () => finish(ok, definitive));
         res.on('error', () => finish(false, false));
@@ -2374,10 +2869,51 @@ export function apply(ctx) {
   const notes = [];
   let urls = [];
   let servers = [];
+  /**
+   * Loopback mirrors: key `addr|scheme|port` → `{ key, addr, target, port, server, lastUsed }`.
+   * One listener per target port, created on first link and closed when idle or when the
+   * main listener restarts.
+   */
+  const mirrors = new Map();
+  /** One in-flight bind per mirror key, so two clicks cannot start two listeners. */
+  const mirrorPending = new Map();
+  let mirrorSweep = null;
   let ticket = null; // 当前进程的 DSH token：给「已解锁但还没有 DSH cookie」的请求补票
   let closed = false;
-  let cookieValue = ''; // start() 里从持久化密钥读出来
+  let cookieSecret = ''; // start() 里从持久化密钥读出来
+
+  /**
+   * The signing key of one unlock cookie: derived from the persisted secret AND the current
+   * access code. Changing the code therefore revokes every device. The old design kept the
+   * two decoupled, so a leaked cookie outlived every password change.
+   */
+  const cookieKeyOf = () => hmacHex(cookieSecret, `unlock:${cfg.accessCode}`);
+
+  /** Mint one device's cookie: `v2.<issued>.<nonce>.<mac>`, all server-checkable. */
+  function mintUnlockCookie() {
+    const issued = String(Date.now());
+    const nonce = randomBytes(9).toString('hex');
+    return `${UNLOCK_COOKIE_VERSION}.${issued}.${nonce}.${hmacHex(cookieKeyOf(), `${issued}.${nonce}`)}`;
+  }
+
+  /** Whether a presented value is one of our cookies, unexpired and correctly signed. */
+  function verifyUnlockCookie(value) {
+    const parts = String(value ?? '').split('.');
+    if (parts.length !== 4 || parts[0] !== UNLOCK_COOKIE_VERSION) return false;
+    // Sign the exact text that was sent, so one cookie has exactly one valid spelling.
+    const issuedRaw = parts[1];
+    if (!/^\d{1,16}$/.test(issuedRaw)) return false;
+    const issued = Number(issuedRaw);
+    if (!Number.isSafeInteger(issued) || issued <= 0) return false;
+    const age = Date.now() - issued;
+    if (age < 0 || age > UNLOCK_TTL_MS) return false;
+    return sameSecret(hmacHex(cookieKeyOf(), `${issuedRaw}.${parts[2]}`), parts[3]);
+  }
   let bans = new Set();
+  /** Timed blocks: peer → the instant the block lifts. Manual denyCidrs entries have no entry here. */
+  let banUntil = new Map();
+  /** Recent wrong-code attempts inside the window: peer → { first, count }. */
+  const failures = new Map();
   let bansCheckedAt = 0;
   /** 待答选择 + 电脑窗口可见性：安卓外壳靠它决定要不要弹状态栏通知 */
   const choice = createChoiceCenter();
@@ -2393,10 +2929,10 @@ export function apply(ctx) {
       '',
       urls.length ? `Remote access URL: ${urls.join('  ')}` : 'Remote access URL: (not generated yet)',
       cfg.accessCode && urls.length ? `Phone access: ${urls[0].split('?')[0]} — open it directly and enter the access password once` : '',
-      `Unlock password: ${cfg.accessCode ? 'set (one failed attempt blocks the address)' : 'not set (ticketed URL required)'}`,
+      `Unlock password: ${cfg.accessCode ? 'set (3 failed attempts block the address for 15 min)' : 'not set (ticketed URL required)'}`,
       `Blocked hosts: ${[...new Set([...bannedHostsOf(cfg.denyCidrs), ...bans])].join(', ') || '(none)'}` +
-        '(delete the matching entry under Settings → Remote access → Excluded subnets to unblock)',
-      `Access secret: ${secretPathOf(cfg)} (changing the password does not sign anyone out; delete it to make every device re-enter the password)`,
+        '(manual entries: delete under Settings → Remote access → Excluded subnets; wrong-code blocks are timed and lift by themselves)',
+      `Access secret: ${secretPathOf()} (unlock cookies are signed with it plus the current password; changing the password, or deleting this file, makes every device re-enter the password)`,
       `This user's config: ${configFile} (the only config source; the plugin neither reads nor writes a shared profile)`,
       `Phone cache: ${(() => {
         if (cfg.cacheEnabled === false) return 'off (cacheEnabled=false)';
@@ -2408,6 +2944,11 @@ export function apply(ctx) {
       `Cache counters: immutable ${cacheStats.immutable} · validated ${cacheStats.validated} · ` +
         `no validator ${cacheStats.ttl} (small-asset buffer ${cacheStats.inline}, probes ${cacheStats.probe}, probe failures ${cacheStats.probeFail}) · ` +
         `304s returned to the phone ${cacheStats.notModified} times`,
+      `Loopback links: ${(() => {
+        if (cfg.loopbackLinks !== true) return 'off (loopbackLinks=false) — a 127.0.0.1 link on the phone opens nothing';
+        const ports = Array.isArray(cfg.loopbackPorts) && cfg.loopbackPorts.length ? `ports ${cfg.loopbackPorts.join(', ')}` : 'any port';
+        return `on (${ports}, mirrors ${mirrors.size}/${cfg.loopbackMaxPorts}, idle close ${cfg.loopbackIdleMinutes} min)`;
+      })()}`,
       // 流量账：排查「退出重进还是大流量」就看这几行 —— 谁在重传、重传了多少字节
       ...(() => {
         const t = trafficView(trafficStats, 5);
@@ -2463,13 +3004,39 @@ export function apply(ctx) {
     ].join('\n');
   }
 
-  function flush() {
+  let statusFlushTimer = null;
+
+  function writeStatusFile() {
     if (cfg.urlFile === 'off') return;
+    // A disposed instance must not write: an upstream self-check can still be retrying.
+    if (closed) return;
     try {
       fs.writeFileSync(statusPathOf(cfg), render(), { mode: 0o600 });
     } catch (err) {
       try { ctx?.logger?.warn?.(`[remote-access] Failed to write status file: ${err?.message}`); } catch { /* 忽略 */ }
     }
+  }
+
+  /**
+   * Status-file writes are coalesced. `note()` runs on every rejected request, and a render
+   * plus a synchronous write per request let anything that can reach the port stall the host.
+   */
+  function flush() {
+    if (cfg.urlFile === 'off' || statusFlushTimer) return;
+    statusFlushTimer = setTimeout(() => {
+      statusFlushTimer = null;
+      writeStatusFile();
+    }, STATUS_FLUSH_MS);
+    try { statusFlushTimer.unref?.(); } catch { /* 忽略 */ }
+  }
+
+  /** Write now: startup, port adopt, config saves and shutdown must not wait for the timer. */
+  function flushNow() {
+    if (statusFlushTimer) {
+      clearTimeout(statusFlushTimer);
+      statusFlushTimer = null;
+    }
+    writeStatusFile();
   }
 
   const note = (level, msg) => {
@@ -2758,7 +3325,11 @@ export function apply(ctx) {
     return { ...plain, accessCode: '', hasAccessCode: Boolean(plain.accessCode) };
   }
 
-  function handleConfig(req, res) {
+  function handleConfig(req, res, options = {}) {
+    // One handler serves both mounts: the loopback route the computer's settings page uses,
+    // and the proxy route a phone reaches. Only the phone is `remote`, and it may change
+    // appearance and notification preferences — never networking or credentials.
+    const remote = options.remote === true;
     const send = (code, body) => {
       try {
         res.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
@@ -2776,6 +3347,14 @@ export function apply(ctx) {
     if (!String(req.headers['content-type'] ?? '').toLowerCase().includes('application/json')) {
       send(415, { ok: false, error: '415 unsupported media type: send application/json' });
       return;
+    }
+    if (remote) {
+      const crossOrigin = sameOriginOf(req);
+      if (!crossOrigin.ok) {
+        req.resume(); // drain, or the next request on this keep-alive socket parses garbage
+        send(403, { ok: false, error: `cross-origin config write refused: ${crossOrigin.why}` });
+        return;
+      }
     }
     readSmallBody(req, 64 * 1024).then((body) => {
       let parsed;
@@ -2804,10 +3383,24 @@ export function apply(ctx) {
       // result back would send `accessCode: ''` and silently disable the gate. Blank means
       // "keep"; clearing is an explicit `clearAccessCode: true`.
       const patch = { ...rawPatch };
+      if (remote) {
+        const blocked = Object.keys(patch).filter((key) => !REMOTE_EDITABLE_KEYS.has(key));
+        if (blocked.length) {
+          send(403, {
+            ok: false,
+            error: `this page cannot change ${blocked.join(', ')}; networking and credentials are edited on the computer`,
+          });
+          return;
+        }
+      }
       if (Object.prototype.hasOwnProperty.call(patch, 'accessCode')) {
         const text = String(patch.accessCode ?? '').trim();
         if (text === '') delete patch.accessCode;
-        else patch.accessCode = text;
+        else if (!/^[A-Za-z0-9]{4,12}$/.test(text)) {
+          // Fail closed: a value the gate would reject must not silently switch the gate off.
+          send(400, { ok: false, error: 'the access code must be 4–12 letters or digits; the previous code is unchanged' });
+          return;
+        } else patch.accessCode = text;
       }
       if (Object.prototype.hasOwnProperty.call(patch, 'clearAccessCode')) {
         if (patch.clearAccessCode === true) patch.accessCode = '';
@@ -2818,6 +3411,12 @@ export function apply(ctx) {
         send(200, { ok: true, path: configFile, revision: configRevision, config: configView(next) });
         // 先把回执发出去，再重挂监听：start() 会 closeAllConnections()，
         // 同步做会把正在回执的这条 POST 自己掐掉（远程页面看到的是「连接被重置」）。
+        // 只有会改绑定/上游/限流的键才需要重挂：改个外观或密码不该把手机正在用的连接弹掉。
+        const needsRestart = Object.keys(patch).some((key) => RESTART_KEYS.has(key));
+        if (!needsRestart) {
+          note('debug', 'Config saved; no listener-relevant key changed, so the listener stays up');
+          return;
+        }
         setImmediate(() => {
           if (!closed) {
             try { start(); } catch (err) { note('error', `Failed to re-attach listeners with the new config: ${err?.message}`); }
@@ -2850,6 +3449,12 @@ export function apply(ctx) {
       } catch { try { res.destroy(); } catch { /* already gone */ } }
     };
     if (req.method !== 'POST') { send(405, { ok: false, error: 'method not allowed' }); return; }
+    const crossOrigin = sameOriginOf(req);
+    if (!crossOrigin.ok) {
+      req.resume(); // drain, or the next request on this keep-alive socket parses garbage
+      send(403, { ok: false, error: `cross-origin audit post refused: ${crossOrigin.why}` });
+      return;
+    }
     let size = 0;
     const chunks = [];
     try {
@@ -3017,33 +3622,54 @@ export function apply(ctx) {
   }
 
   // ---------------------------------------------------------------- 拉黑
-  // 一次密码输错就把该地址写进**本用户配置**的「排除的网段」(denyCidrs) ——
-  // 它只在 `$DSH_HOME/remote-access-config.json` 里，设置页能看到、删掉即解封；不碰 profile。
+  // 连错三次密码 → 该地址封 15 分钟，**只在内存里**，到点自动解封；不写用户配置，
+  // 也就没有「一条网页表单把手机永久锁在门外」这条路。配置里的单主机 denyCidrs
+  // （设置页「排除的网段」）仍然是权威的永久封禁，按人手写、人手删。
 
   /**
-   * 拉黑来源：配置里的单主机 denyCidrs（权威）+ 本次进程里写盘失败、只留在内存的地址。
+   * 拉黑来源：配置里的单主机 denyCidrs（永久，权威）+ 本进程记下的定时封禁（到期自动消失）。
    * force=true 才按配置**重建**（设置页删掉某项 → 重挂监听 → 到这儿生效）。
    */
   function refreshBans(force) {
     const now = Date.now();
     if (!force && now - bansCheckedAt < 1000) return; // 别每个请求都读盘
     bansCheckedAt = now;
-    if (force) bans = new Set();
+    if (force) {
+      bans = new Set();
+      banUntil = new Map([...banUntil].filter(([, until]) => until > now));
+      for (const host of banUntil.keys()) bans.add(host);
+    }
     for (const host of bannedHostsOf(cfg.denyCidrs)) bans.add(host);
   }
 
+  /**
+   * Record one wrong access code. The block is timed and memory-only: nothing about it is
+   * written to the user's config, so it can lift by itself and no page can make it permanent.
+   *
+   * @returns {{ banned: boolean, count: number }} what to tell the peer
+   */
   async function ban(peer) {
     refreshBans(false);
-    bans.add(peer); // 先拦下来，再谈落盘
-    bansCheckedAt = 0;
-    const cidr = banCidrOf(peer);
-    const denyCidrs = [...new Set([...(cfg.denyCidrs ?? []), cidr])];
-    try {
-      persistConfig({ ...pickConfig(cfg), denyCidrs }, `Banned ${peer}`, { restart: false });
-      note('warn', `${peer} entered the wrong password and was added to this user's config under Excluded subnets (${cidr}); delete that entry to unblock`);
-    } catch (err) {
-      note('error', `${peer} entered the wrong password and was banned (memory only): writing this user's config failed — ${err?.message}`);
+    const now = Date.now();
+    // Drop attempts that fell outside the window so the map cannot grow without bound.
+    if (failures.size > 256) {
+      for (const [who, seen] of failures) if (now - seen.first >= FAILURE_WINDOW_MS) failures.delete(who);
     }
+    const seen = failures.get(peer);
+    const inside = seen !== undefined && now - seen.first < FAILURE_WINDOW_MS;
+    const count = inside ? seen.count + 1 : 1;
+    const first = inside ? seen.first : now;
+    if (count < FAILURE_LIMIT) {
+      failures.set(peer, { first, count });
+      note('warn', `${peer} entered a wrong password (${count}/${FAILURE_LIMIT}); ${FAILURE_LIMIT - count} more blocks this address for ${Math.round(BAN_MS / 60000)} min`);
+      return { banned: false, count };
+    }
+    failures.delete(peer);
+    bans.add(peer);
+    banUntil.set(peer, now + BAN_MS);
+    bansCheckedAt = 0;
+    note('warn', `${peer} entered the wrong password ${FAILURE_LIMIT} times and is blocked for ${Math.round(BAN_MS / 60000)} min; the block lifts by itself`);
+    return { banned: true, count };
   }
 
   // ---------------------------------------------------------------- 访问门
@@ -3052,12 +3678,28 @@ export function apply(ctx) {
   const gate = {
     get accessCode() { return cfg.accessCode; },
     get statusPath() { return statusPathOf(cfg); },
-    get cookieValue() { return cookieValue; },
+    mintCookie: mintUnlockCookie,
     banned(peer) {
       refreshBans(false);
-      return bans.has(peer);
+      if (!bans.has(peer)) return false;
+      const until = banUntil.get(peer);
+      if (until === undefined) return true; // manual denyCidrs entry: permanent until removed by hand
+      if (until > Date.now()) return true;
+      bans.delete(peer);
+      banUntil.delete(peer);
+      // A manual single-host entry in denyCidrs outlives the timed block; keep it.
+      if (bannedHostsOf(cfg.denyCidrs).has(peer)) {
+        bans.add(peer);
+        return true;
+      }
+      note('info', `Ban on ${peer} lifted after ${Math.round(BAN_MS / 60000)} min`);
+      return false;
     },
     ban,
+    /** Called on a successful unlock: the wrong-code counter for that peer starts over. */
+    clearFailures(peer) {
+      failures.delete(peer);
+    },
     /**
      * 已授权：带票（**必须是本实例当前那张**）、DSH 自己的 cookie，或我们发过的放行 cookie。
      * 为什么票要校验：每次启动/换实例都会换一张 token，从旧网址或别的实例抄来的票在 DSH 那里
@@ -3071,8 +3713,14 @@ export function apply(ctx) {
         } catch { /* 票的编码坏了，就当没票 */ }
       }
       const cookie = String(req.headers.cookie ?? '');
-      if (/dsh-auth-/i.test(cookie)) return true;
-      return Boolean(cfg.accessCode) && cookieNamed(cookie, UNLOCK_COOKIE) === cookieValue;
+      if (cfg.accessCode) {
+        // With a code set, the unlock cookie is the only pass-through credential besides the
+        // ticket. A `dsh-auth-*` cookie on its own must not authorize: DSH minted one for
+        // every device that ever unlocked and it outlives the code, so accepting it would
+        // make a password change revoke nothing.
+        return verifyUnlockCookie(cookieNamed(cookie, UNLOCK_COOKIE));
+      }
+      return /dsh-auth-/i.test(cookie);
     },
     /**
      * Strict authorization for the endpoints this plugin answers itself
@@ -3092,7 +3740,7 @@ export function apply(ctx) {
         } catch { /* 票的编码坏了，就当没票 */ }
       }
       const cookie = String(req.headers.cookie ?? '');
-      if (cfg.accessCode && cookieNamed(cookie, UNLOCK_COOKIE) === cookieValue) return true;
+      if (cfg.accessCode) return verifyUnlockCookie(cookieNamed(cookie, UNLOCK_COOKIE));
       if (!dshAuthCookieOf(cookie)) return false;
       // Replay the whole Cookie header, not one pair: after a DSH restart the browser
       // holds the old `dsh-auth-…` (30 days) and the new one, and Chromium sends the
@@ -3116,22 +3764,242 @@ export function apply(ctx) {
         } catch { /* 票的编码坏了，就当没票 */ }
       }
       const cookie = String(req.headers.cookie ?? '');
-      return Boolean(cfg.accessCode) && cookieNamed(cookie, UNLOCK_COOKIE) === cookieValue;
+      return Boolean(cfg.accessCode) && verifyUnlockCookie(cookieNamed(cookie, UNLOCK_COOKIE));
     },
     /** 给已授权但还没有 DSH cookie 的请求补票；force=true 时连「已有 DSH cookie」也照样补
      *  （只在自动修复那条路上用：cookie 失效时得靠票把 DSH 重新认下来） */
     withTicket(url, cookie, force = false) {
       if (!force && /dsh-auth-/i.test(String(cookie ?? ''))) return url;
       if (!ticket) return url;
-      const stripped = String(url)
-        .replace(/([?&])token=[^&]*&?/i, (_, sep) => (sep === '?' ? '?' : ''))
-        .replace(/[?&]$/, '');
-      return `${stripped}${stripped.includes('?') ? '&' : '?'}token=${encodeURIComponent(ticket)}`;
+      // The ticket is a bearer credential for this instance. Hand it only to the upstream
+      // this plugin resolved, and only while that upstream is this machine: a repointed
+      // upstream would receive the token in the query string.
+      if (!currentUp || !isLoopbackHost(currentUp.host)) return url;
+      // 票要作为查询参数追加，但不能破坏原有的查询串：
+      // 以前用正则把 `&token=..&` 整段吞掉，`?a=1&token=X&b=2` 会变成 `?a=1b=2`。
+      const [pathPart, queryPart = ''] = String(url).split('?');
+      const kept = queryPart.split('&').filter((pair) => pair !== '' && !/^token=/i.test(pair));
+      kept.push(`token=${encodeURIComponent(ticket)}`);
+      return `${pathPart}?${kept.join('&')}`;
     },
   };
 
   // 设置页读写的是本插件自己的 `/__remote_access__/config` 端点（见下面的 handleConfig）：
   // 它只碰 `$DSH_HOME/remote-access-config.json`，不经过 DSH 的 settings / configEditor。
+
+  // ---------------------------------------------------------------- 回环镜像：开、关、发牌
+
+  /** Signing key for mirror cookies: same persisted secret and access code as the unlock gate. */
+  const loopCookieKeyOf = () => hmacHex(cookieKeyOf(), `loop:${cfg.accessCode}`);
+
+  /** `loop.v1.<issued>.<nonce>.<scheme>.<port>.<mac>` — bound to one target. */
+  function mintLoopCookie(scheme, port) {
+    const issued = String(Date.now());
+    const nonce = randomBytes(9).toString('hex');
+    const payload = `loop.${LOOP_COOKIE_VERSION}.${issued}.${nonce}.${scheme}.${port}`;
+    return `${payload}.${hmacHex(loopCookieKeyOf(), payload)}`;
+  }
+
+  function verifyLoopCookie(value, scheme, port) {
+    const parts = String(value ?? '').split('.');
+    if (parts.length !== 7 || parts[0] !== 'loop' || parts[1] !== LOOP_COOKIE_VERSION) return false;
+    const issued = Number(parts[2]);
+    if (!Number.isSafeInteger(issued) || issued <= 0) return false;
+    const age = Date.now() - issued;
+    if (age < 0 || age > LOOP_TTL_MS) return false;
+    if (parts[4] !== scheme || Number(parts[5]) !== Number(port)) return false;
+    const payload = parts.slice(0, 6).join('.');
+    return sameSecret(hmacHex(loopCookieKeyOf(), payload), parts[6]);
+  }
+
+  /** Whether a link to `port` may be opened: master switch plus the optional allowlist. */
+  function loopPortAllowed(port) {
+    if (cfg.loopbackLinks !== true) return false;
+    const list = Array.isArray(cfg.loopbackPorts) ? cfg.loopbackPorts : [];
+    return list.length === 0 || list.includes(Number(port));
+  }
+
+  function closeMirror(entry) {
+    mirrors.delete(entry.key);
+    try { entry.server?.closeAllConnections?.(); } catch { /* 忽略 */ }
+    try { entry.server?.close(); } catch { /* 已关闭 */ }
+  }
+
+  function closeMirrors() {
+    for (const entry of [...mirrors.values()]) closeMirror(entry);
+    if (mirrorSweep) {
+      clearInterval(mirrorSweep);
+      mirrorSweep = null;
+    }
+  }
+
+  /** Close mirrors nobody used for `loopbackIdleMinutes`; a stale cookie then stops working. */
+  function startMirrorSweep() {
+    if (mirrorSweep) return;
+    mirrorSweep = setInterval(() => {
+      const limit = Math.max(1, cfg.loopbackIdleMinutes) * 60_000;
+      const now = Date.now();
+      for (const entry of [...mirrors.values()]) {
+        if (now - entry.lastUsed > limit) {
+          note('debug', `Loopback mirror 127.0.0.1:${entry.target.port} idle for ${Math.round((now - entry.lastUsed) / 60000)} min → closed`);
+          closeMirror(entry);
+        }
+      }
+    }, 60_000);
+    try { mirrorSweep.unref?.(); } catch { /* 忽略 */ }
+  }
+
+  /**
+   * Listen for mirrors in the browser, and hand it one token for one target.
+   * The response is the first URL to open: the handshake path on the mirror origin.
+   *
+   * One in-flight bind per key: two clicks on the same link must not race into two
+   * listeners, where the loser's server would keep running outside the map.
+   */
+  function ensureMirror(addr, scheme, port) {
+    const key = `${addr}|${scheme}|${port}`;
+    const found = mirrors.get(key);
+    if (found) {
+      found.lastUsed = Date.now();
+      return Promise.resolve(found);
+    }
+    const inflight = mirrorPending.get(key);
+    if (inflight) return inflight;
+    if (mirrors.size >= Math.max(1, cfg.loopbackMaxPorts)) {
+      let oldest = null;
+      for (const entry of mirrors.values()) if (oldest === null || entry.lastUsed < oldest.lastUsed) oldest = entry;
+      if (oldest) {
+        note('info', `Loopback mirror limit (${cfg.loopbackMaxPorts}) reached: closing the least recently used one (127.0.0.1:${oldest.target.port})`);
+        closeMirror(oldest);
+      }
+    }
+    const target = { protocol: scheme === 'https' ? 'https:' : 'http:', host: '127.0.0.1', port };
+    const entry = { key, addr, target, port: 0, server: null, lastUsed: Date.now() };
+    const pending = new Promise((resolve, reject) => {
+      let settled = false;
+      let server = null;
+      const finish = () => {
+        settled = true;
+        mirrorPending.delete(key);
+      };
+      try {
+        server = startLoopMirror(addr, cfg, target, note, {
+          allowed: (peer) => peerAllowed(peer, cfg) && !gate.banned(peer),
+          handshake: (req, res) => handleLoopHandshake(req, res, entry),
+          authorized: (req) => verifyLoopCookie(cookieNamed(String(req.headers.cookie ?? ''), LOOP_COOKIE), scheme, port),
+          onListening: (actual) => {
+            entry.port = actual;
+            entry.server = server;
+            mirrors.set(key, entry);
+            if (!settled) {
+              finish();
+              resolve(entry);
+            }
+          },
+          onError: (err) => {
+            if (!settled) {
+              finish();
+              reject(err instanceof Error ? err : new Error(String(err?.message ?? err)));
+            }
+          },
+        });
+        entry.server = server;
+      } catch (err) {
+        // 绑定地址本身不合法（网卡刚消失）时 listen 会同步抛：这里收掉，别把请求挂死
+        if (!settled) {
+          finish();
+          reject(err);
+        }
+      }
+    });
+    mirrorPending.set(key, pending);
+    return pending;
+  }
+
+  /** First request on a mirror origin: trade the minted token for a cookie, then redirect. */
+  function handleLoopHandshake(req, res, entry) {
+    const scheme = entry.target.protocol === 'https:' ? 'https' : 'http';
+    let token = '';
+    let wanted = '/';
+    try {
+      const url = new URL(String(req.url ?? '/'), 'http://x');
+      token = String(url.searchParams.get('t') ?? '');
+      wanted = String(url.searchParams.get('p') ?? '/');
+    } catch { /* 解析不了就按没带令牌 */ }
+    if (!verifyLoopCookie(token, scheme, entry.target.port)) {
+      res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
+      res.end('403 forbidden: this link is not valid for this port (open it again from the DSH page)\n');
+      return;
+    }
+    const location = wanted.startsWith('/') && !wanted.startsWith('//') && !/[\r\n]/.test(wanted) ? wanted : '/';
+    entry.lastUsed = Date.now();
+    res.writeHead(302, {
+      location,
+      'set-cookie': `${LOOP_COOKIE}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${Math.floor(LOOP_TTL_MS / 1000)}`,
+      'cache-control': 'no-store',
+      'referrer-policy': 'no-referrer',
+    });
+    res.end();
+  }
+
+  /**
+   * POST `/__remote_access__/loop` — the remote page asks where a loopback link went.
+   * Body `{ port, scheme?, path }`; answer `{ ok, url }` or `{ ok:false, error }`.
+   */
+  async function handleLoopMint(req, res) {
+    const reply = (code, body) => {
+      try {
+        res.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+        res.end(JSON.stringify(body));
+      } catch { /* 下游已经断了 */ }
+    };
+    if (req.method !== 'POST') return reply(405, { ok: false, error: 'POST only' });
+    if (!(await gate.authorizeStrict(req))) return reply(401, { ok: false, error: 'unauthorized' });
+    let body = null;
+    try {
+      body = JSON.parse(await readSmallBody(req, 4096));
+    } catch {
+      return reply(400, { ok: false, error: 'bad body' });
+    }
+    const port = Number(body?.port);
+    const scheme = body?.scheme === 'https' ? 'https' : 'http';
+    const targetPath = String(body?.path ?? '/');
+    if (!Number.isInteger(port) || port <= 0 || port > 65535) {
+      return reply(400, { ok: false, error: 'bad port' });
+    }
+    if (!targetPath.startsWith('/') || targetPath.startsWith('//') || targetPath.length > 2048 || /[\r\n]/.test(targetPath)) {
+      return reply(400, { ok: false, error: 'bad path' });
+    }
+    if (cfg.loopbackLinks !== true) {
+      return reply(403, {
+        ok: false,
+        error: 'loopback links are off (set loopbackLinks to true in this user\'s remote-access-config.json)',
+      });
+    }
+    // A link back to the DSH UI itself needs no mirror: the page already has that origin.
+    // Answer before the port allowlist, because that list is about *other* local services.
+    if (currentUp && port === currentUp.port) {
+      return reply(200, { ok: true, sameOrigin: true, url: targetPath });
+    }
+    if (!loopPortAllowed(port)) {
+      return reply(403, { ok: false, error: `port ${port} is not in loopbackPorts` });
+    }
+    const addr = bareIp(req.socket.localAddress ?? '');
+    if (!addr || !currentAddrs.includes(addr)) {
+      return reply(400, { ok: false, error: 'request did not arrive on a remote-entry address' });
+    }
+    try {
+      const entry = await ensureMirror(addr, scheme, port);
+      const token = mintLoopCookie(scheme, port);
+      const hostForUrl = addr.includes(':') ? `[${addr}]` : addr;
+      const url = `http://${hostForUrl}:${entry.port}${LOOP_OPEN_PATH}?t=${encodeURIComponent(token)}&p=${encodeURIComponent(targetPath)}`;
+      note('info', `Loopback link: 127.0.0.1:${port} → ${hostForUrl}:${entry.port} for ${bareIp(req.socket.remoteAddress)}`);
+      return reply(200, { ok: true, url, port: entry.port, target: port });
+    } catch (err) {
+      note('warn', `Loopback mirror for 127.0.0.1:${port} failed: ${err?.message}`);
+      return reply(502, { ok: false, error: String(err?.message ?? 'cannot listen') });
+    }
+  }
 
   // ---------------------------------------------------------------- 起停
 
@@ -3139,9 +4007,19 @@ export function apply(ctx) {
   let listenSeq = 0;
   let currentUp = null;
   let currentAddrs = [];
+  /** 允许网段里的本机地址可能比 DSH 晚出现（开机时 Tailscale 还没拿到地址），空结果必须能自愈 */
+  const ADDRESS_RETRY_MS = 5000;
+  let addressRetryTimer = null;
+  let addressMissLogged = false;
 
   function stopServers() {
     listenSeq += 1;
+    if (addressRetryTimer) {
+      clearTimeout(addressRetryTimer);
+      addressRetryTimer = null;
+    }
+    // Mirrors belong to the listener that minted their cookies: a restart voids them.
+    closeMirrors();
     for (const server of servers) {
       try { server.closeAllConnections?.(); } catch { /* 忽略 */ }
       try { server.close(); } catch { /* 已关闭 */ }
@@ -3191,7 +4069,7 @@ export function apply(ctx) {
         `Using ${actualPort} this time` +
         (saved ? `, and wrote it into this user's config (${configFile}); it will be reused next time` : '; the config for this user is not writable, so this may change again after a restart'),
     );
-    flush();
+    flushNow();
   }
 
   function listenOn(wantPort, meta = {}) {
@@ -3213,7 +4091,7 @@ export function apply(ctx) {
                 meta.adopted = true;
                 adoptPort(port, meta.busyPort);
               }
-              flush();
+              flushNow();
             },
             gate,
             choice,
@@ -3222,8 +4100,8 @@ export function apply(ctx) {
             {
               port: wantPort,
               config: handleConfig,
-              permission: handlePermission,
               audit: handleAudit,
+              loopMint: handleLoopMint,
               onError: (err) => {
                 note('error', `Failed to listen on ${addr}: ${err?.message}`);
                 // 只对「端口被占用」退让一次：换一个空闲端口继续服务，而不是整个远程入口都打不开。
@@ -3246,8 +4124,30 @@ export function apply(ctx) {
     }
   }
 
+  /**
+   * 允许网段里的地址还没出现时，每 ADDRESS_RETRY_MS 重扫一次接口；拿到地址才走一次完整 start()。
+   *
+   * 空结果的那些重试只扫接口、不跑 start()：否则每次重试都会再发一轮上游自检（8 次 × 2 秒），
+   * 网卡慢的那几十秒里会叠出一堆并行的自检。
+   */
+  function scheduleAddressRetry() {
+    if (closed || addressRetryTimer) return;
+    addressRetryTimer = setTimeout(() => {
+      addressRetryTimer = null;
+      if (closed) return;
+      if (localAddrsIn(cfg.allowCidrs).length === 0) {
+        scheduleAddressRetry();
+        return;
+      }
+      start();
+    }, ADDRESS_RETRY_MS);
+    try { addressRetryTimer.unref?.(); } catch { /* 忽略 */ }
+  }
+
   function start() {
     stopServers();
+    // 每次重挂都由一次明确的 start() 驱动（开机、改配置、重试成功）：诊断信息重新说一遍。
+    addressMissLogged = false;
     // A listener restart usually follows a config change (port, upstream): verdicts about
     // the previous upstream must not authorize against the new one.
     dshCookieVerdicts.clear();
@@ -3265,30 +4165,42 @@ export function apply(ctx) {
     void verifyUpstream(up, note);
 
     ticket = mintTicket(ctx, up, note);
-    cookieValue = loadSecret(cfg);
+    cookieSecret = loadSecret(cfg);
     refreshBans(true);
     if (cfg.accessCode) {
-      note('info', 'Unlock password enabled: within the subnet, open the bare address and enter the password once (one wrong entry writes you into Excluded subnets)');
+      note('info', 'Unlock password enabled: within the subnet, open the bare address and enter the password once (3 wrong entries block that address for 15 min)');
     }
     if (bans.size) note('warn', `Currently ${bans.size} banned addresses: ${[...bans].join(', ')}`);
 
     currentUp = up;
     currentAddrs = cfg.listen === 'auto' ? localAddrsIn(cfg.allowCidrs) : cfg.listen;
-    note('info', `Local candidate addresses (${JSON.stringify(cfg.allowCidrs)}) = ${JSON.stringify(currentAddrs)}`);
     if (currentAddrs.length === 0) {
-      note('error', 'No local address to listen on: change allowCidrs to a real subnet, or set listen explicitly');
+      if (!addressMissLogged) {
+        note('info', `Local candidate addresses (${JSON.stringify(cfg.allowCidrs)}) = []`);
+        note('warn', `No allowed local address yet: retrying every ${ADDRESS_RETRY_MS / 1000} s (an interface such as Tailscale may still be starting)`);
+        addressMissLogged = true;
+      }
+      scheduleAddressRetry();
       return;
     }
+    note('info', `Local candidate addresses (${JSON.stringify(cfg.allowCidrs)}) = ${JSON.stringify(currentAddrs)}`);
 
     listenOn(cfg.port);
-    flush();
+    startMirrorSweep();
+    flushNow();
   }
 
   function dispose() {
     if (closed) return;
     closed = true;
     stopServers();
-    note('info', 'Stopped listening');
+    if (statusFlushTimer) {
+      clearTimeout(statusFlushTimer);
+      statusFlushTimer = null;
+    }
+    // No final status write: the file describes a listener, and this one is gone. Writing
+    // "not generated yet" here would erase the URL of another instance that is still up.
+    try { ctx?.logger?.info?.('[remote-access] Stopped listening'); } catch { /* 忽略 */ }
   }
 
   // ---------------------------------------------------------------- 配置读写（唯一入口）
@@ -3303,6 +4215,12 @@ export function apply(ctx) {
    */
   function persistConfig(nextRaw, source, { restart = true } = {}) {
     const next = normalizeConfig(nextRaw);
+    // Fail closed on a credential write: a value the gate would reject must not switch the
+    // gate off. Keep the code that is currently in force.
+    if (nextRaw && typeof nextRaw === 'object') {
+      const incoming = String(unwrap(nextRaw.accessCode) ?? '').trim();
+      if (incoming !== '' && next.accessCode === '' && cfg?.accessCode) next.accessCode = cfg.accessCode;
+    }
     writeLocalConfigFile(configFile, next);
     const changed = Object.keys(next).filter((key) => JSON.stringify(next[key]) !== JSON.stringify(cfg[key]));
     cfg = next;
@@ -3310,7 +4228,7 @@ export function apply(ctx) {
     note('info', `Config updated (${source}${changed.length ? `：${changed.join(', ')}` : ''}）→ ${configFile}`);
     if (restart) start();
     else refreshBans(true);
-    flush();
+    flushNow();
     return next;
   }
 

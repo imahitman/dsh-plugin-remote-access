@@ -185,6 +185,10 @@ react.onSchedule(render);
 const valueOf = (key) => byKey(tree, `${key}-i`)?.props?.value;
 
 // ---------------------------------------------------------------- 场景一：远程（手机）页面
+//
+// 手机端只开放外观 / 缓存 / 通知；监听、网段、端口、密码只能在电脑上改（宿主端
+// REMOTE_EDITABLE_KEYS 是同一个白名单）。这里把「控件都不给」钉住 —— 手机上摆一个
+// 点下去回 403 的按钮，比不摆更糟。
 serverConfig = { ...serverConfig, port: 19388, maxConnections: 66, logLevel: 'silent' };
 serverRevision = 3;
 plugin.apply(makeCtx({ isLoopback: false }));
@@ -192,27 +196,33 @@ check('拿到设置页组件', typeof Panel === 'function');
 render();
 await sleep(80);
 
-check('远程页面：从插件端点读到端口', valueOf('port') === '19388', JSON.stringify(valueOf('port')));
-check('远程页面：读到并发上限', valueOf('maxConnections') === '66', JSON.stringify(valueOf('maxConnections')));
-check('远程页面：访问密码不回显（只写字段）', valueOf('accessCode') === '', JSON.stringify(valueOf('accessCode')));
-check('远程页面：0 值显示成空（让占位符露出）', byKey(tree, 'port-i')?.props?.placeholder === '0=random');
+const HOST_ONLY = ['enabled', 'port', 'allowCidrs', 'denyCidrs', 'maxConnections', 'accessCode'];
+check(
+  '远程页面：服务与凭据字段整行隐藏（宿主对它们回 403）',
+  HOST_ONLY.every((key) => byKey(tree, `${key}-i`) === undefined),
+  HOST_ONLY.filter((key) => byKey(tree, `${key}-i`) !== undefined).join(',') || '(all hidden)',
+);
+check(
+  '远程页面：外观 / 缓存 / 通知字段还在',
+  byKey(tree, 'notifyOnChoice-i') !== undefined && byKey(tree, 'notifyOnFinish-i') !== undefined,
+);
 check('远程页面：页脚显示配置来源，不再是共享 profile', allText(tree).includes(CONFIG_FILE) && allText(tree).includes('the plugin neither reads nor writes a shared profile'));
 
-// 保存：只提交改动字段，并带 revision
-byKey(tree, 'port-i').props.onChange({ target: { value: '19389' } });
+// 保存：只提交改动字段，并带 revision（用手机能改的通知项）
+byKey(tree, 'notifyOnChoice-i').props.onChange({ target: { checked: false } });
 await sleep(10);
 buttons(tree).find((b) => textOf(b) === 'Save').props.onClick();
 await sleep(80);
 const postCall = fetchCalls.find((c) => c.url.startsWith(CONFIG_PATH) && String(c.init.method ?? '').toUpperCase() === 'POST');
 const postBody = postCall ? JSON.parse(String(postCall.init.body)) : null;
-check('保存：只把改动过的字段提交给插件端点', postBody !== null && JSON.stringify(Object.keys(postBody.patch)) === '["port"]' && postBody.patch.port === 19389, JSON.stringify(postBody));
+check('保存：只把改动过的字段提交给插件端点', postBody !== null && JSON.stringify(Object.keys(postBody.patch)) === '["notifyOnChoice"]' && postBody.patch.notifyOnChoice === false, JSON.stringify(postBody));
 check('保存：带上了 revision 栅栏', postBody?.revision === 3, String(postBody?.revision));
-check('保存：服务端文件更新后再渲染出新值', serverConfig.port === 19389 && valueOf('port') === '19389', JSON.stringify(serverConfig.port));
+check('保存：服务端文件更新后再渲染出新值', serverConfig.notifyOnChoice === false && byKey(tree, 'notifyOnChoice-i')?.props?.checked === false, JSON.stringify(serverConfig.notifyOnChoice));
 check('保存：页面提示已保存', allText(tree).includes('Saved'));
 
 // 409：别处改过 → 不当成功，提示重新读取
 serverRevision += 1;
-byKey(tree, 'maxConnections-i').props.onChange({ target: { value: '12' } });
+byKey(tree, 'notifyOnChoice-i').props.onChange({ target: { checked: true } });
 await sleep(10);
 buttons(tree).find((b) => textOf(b) === 'Save').props.onClick();
 await sleep(80);
@@ -231,12 +241,18 @@ serverRevision += 1;
 // ---------------------------------------------------------------- 场景二：本机（回环）页面
 //
 // 同一套端点、同一份 JSON；这里没有任何 configForms / remote.settings 可退。
-serverConfig = { ...serverConfig, port: 19388, maxConnections: 64, logLevel: 'info' };
+serverConfig = { ...serverConfig, port: 0, maxConnections: 64, logLevel: 'info' };
 serverRevision += 1;
 plugin.apply(makeCtx({ isLoopback: true }));
 react.resetAll();
 render();
 await sleep(80);
+check(
+  '本机页面：服务与凭据字段可见（同一份配置的完整视图）',
+  ['enabled', 'port', 'allowCidrs', 'denyCidrs', 'maxConnections', 'accessCode'].every((key) => byKey(tree, `${key}-i`) !== undefined),
+);
+check('本机页面：访问密码不回显（只写字段）', valueOf('accessCode') === '', JSON.stringify(valueOf('accessCode')));
+check('本机页面：0 值显示成空（让占位符露出）', byKey(tree, 'port-i')?.props?.placeholder === '0=random' && valueOf('port') === '', JSON.stringify(valueOf('port')));
 check('本机页面：同样从插件端点读到 64', valueOf('maxConnections') === '64', JSON.stringify(valueOf('maxConnections')));
 const beforeLocalPosts = fetchCalls.filter((c) => c.url.startsWith(CONFIG_PATH) && String(c.init.method ?? '').toUpperCase() === 'POST').length;
 byKey(tree, 'maxConnections-i').props.onChange({ target: { value: '70' } });
@@ -303,6 +319,10 @@ function installDom({ width = 1386, coarse = false } = {}) {
   globalThis.MutationObserver = class { observe() {} disconnect() {} };
   globalThis.window.matchMedia = media;
   globalThis.window.setTimeout = setTimeout;
+  // 统计按钮每 1.5 s 轮询一次 dock（startStatsButton）；那份轮询不在本测试的射程内，
+  // 给一个不排期的桩子，免得把它当成被测行为，也免得它拖住 Node 退出。
+  globalThis.window.setInterval = () => 0;
+  globalThis.window.clearInterval = () => {};
   return { html, head, body, styles };
 }
 function applyWithLayout({ isLoopback, remoteLayout }) {
@@ -376,6 +396,126 @@ fetchCalls.length = 0;
 plugin.apply(makeCtx({ isLoopback: false }));
 await sleep(80);
 check('窗口可见性：远程页面一个请求都不发', !fetchCalls.some((c) => c.url.startsWith('/__remote_access__/presence')));
+
+// ---------------------------------------------------------------- 场景六：远程页面的 127.0.0.1 链接
+//
+// 手机上的 127.0.0.1 是手机自己。远程页面必须把这一击接管下来，问宿主「这个端口从哪条
+// 入口打开」，然后打开宿主给的镜像网址；本机页面与普通外链一律不碰。
+const linkDom = installDom({ width: 1386, coarse: false });
+globalThis.Element = class Element {};
+const clickListeners = [];
+globalThis.document.addEventListener = (type, fn) => { if (type === 'click') clickListeners.push(fn); };
+globalThis.document.removeEventListener = () => {};
+const navCalls = [];
+const openCalls = [];
+const tabCalls = [];
+globalThis.window.location = {
+  href: 'http://100.1.2.3:19388/',
+  assign: (url) => { navCalls.push(url); },
+};
+globalThis.window.open = (url) => { openCalls.push(url); return { closed: false }; };
+const originalFetch = globalThis.window.fetch;
+let loopAnswer = { status: 200, body: { ok: true, url: 'http://100.1.2.3:5173/__ra_loop_open__?t=T&p=%2Fpreview' } };
+globalThis.window.fetch = async (url, init = {}) => {
+  if (String(url).startsWith('/__remote_access__/loop')) {
+    fetchCalls.push({ url: String(url), init });
+    return {
+      status: loopAnswer.status,
+      ok: loopAnswer.status >= 200 && loopAnswer.status < 300,
+      json: async () => loopAnswer.body,
+    };
+  }
+  return originalFetch(url, init);
+};
+const makeLink = (href) => {
+  const anchor = Object.assign(new globalThis.Element(), {
+    href,
+    getAttribute: (name) => (name === 'href' ? href : null),
+  });
+  anchor.closest = (selector) => (String(selector).includes('a[href]') ? anchor : null);
+  return anchor;
+};
+const clickOn = (href, extra = {}) => {
+  const anchor = makeLink(href);
+  const event = {
+    defaultPrevented: false, button: 0, metaKey: false, ctrlKey: false, shiftKey: false, altKey: false,
+    target: anchor, prevented: 0, stopped: 0,
+    preventDefault() { event.defaultPrevented = true; event.prevented += 1; },
+    stopPropagation() { event.stopped += 1; },
+    ...extra,
+  };
+  for (const fn of [...clickListeners]) fn(event);
+  return event;
+};
+
+// 远程页面：接管 → 问宿主 → 打开镜像网址（有应用内浏览器页签时走页签，不弹窗）
+clickListeners.length = 0;
+fetchCalls.length = 0;
+const sidebarCtx = makeCtx({ isLoopback: false });
+sidebarCtx.get = (name) => {
+  if (name === 'sidebarRightTabs') return { get: (kind) => (kind === 'browser' ? {} : undefined) };
+  if (name === 'sidebarRight') return { openTab: (...args) => tabCalls.push(args) };
+  return undefined;
+};
+plugin.apply(sidebarCtx);
+await sleep(80);
+const click = clickOn('http://127.0.0.1:5173/preview?x=1');
+check('回环链接：接管这一击（阻止默认行为）', click.prevented === 1 && click.stopped === 1);
+await sleep(60);
+const posted = fetchCalls.find((c) => c.url.startsWith('/__remote_access__/loop'));
+let postedBody = {};
+try { postedBody = JSON.parse(String(posted?.init?.body ?? '{}')); } catch { /* 断言会失败 */ }
+check(
+  '回环链接：把端口与路径交给宿主',
+  posted !== undefined && postedBody.port === 5173 && postedBody.scheme === 'http' && postedBody.path === '/preview?x=1',
+  JSON.stringify(postedBody),
+);
+check(
+  '回环链接：镜像网址开在应用内浏览器页签（手机上不依赖弹窗）',
+  tabCalls.length === 1 && tabCalls[0][0] === 'browser' && tabCalls[0][1]?.params?.url === loopAnswer.body.url,
+  JSON.stringify(tabCalls[0] ?? null),
+);
+check('回环链接：走了页签就不再弹窗', openCalls.length === 0, JSON.stringify(openCalls));
+
+// 外链与本机页面：一个请求都不发
+clickListeners.length = 0;
+fetchCalls.length = 0;
+plugin.apply(makeCtx({ isLoopback: false }));
+await sleep(40);
+const externalClick = clickOn('https://example.com/doc');
+await sleep(30);
+check('回环链接：普通外链不接管', externalClick.prevented === 0 && !fetchCalls.some((c) => c.url.startsWith('/__remote_access__/loop')));
+
+clickListeners.length = 0;
+fetchCalls.length = 0;
+plugin.apply(makeCtx({ isLoopback: true }));
+await sleep(40);
+const localClick = clickOn('http://127.0.0.1:5173/preview');
+check('回环链接：本机页面不接管（那里的 127.0.0.1 本来就是对的）', localClick.prevented === 0 && clickListeners.length === 0);
+
+// 宿主说不行（开关关着 / 老宿主）：退回原来的打开方式，不再假装成功
+clickListeners.length = 0;
+openCalls.length = 0;
+loopAnswer = { status: 403, body: { ok: false, error: 'loopback links are off' } };
+plugin.apply(makeCtx({ isLoopback: false }));
+await sleep(40);
+const refused = clickOn('http://127.0.0.1:5173/preview');
+check('回环链接：宿主拒绝时仍然拦下默认行为', refused.prevented === 1);
+await sleep(60);
+check('回环链接：宿主拒绝时退回原方式打开（不再比从前更差）', openCalls.length === 1 && openCalls[0] === 'http://127.0.0.1:5173/preview', JSON.stringify(openCalls));
+
+// 指向 DSH 自己：同源路径整页打开，不经过镜像
+clickListeners.length = 0;
+navCalls.length = 0;
+loopAnswer = { status: 200, body: { ok: true, sameOrigin: true, url: '/session/abc' } };
+plugin.apply(makeCtx({ isLoopback: false }));
+await sleep(40);
+clickOn('http://127.0.0.1:43189/session/abc');
+await sleep(60);
+check('回环链接：指向 DSH 自己的链接同源整页打开', navCalls.length === 1 && navCalls[0] === '/session/abc', JSON.stringify(navCalls));
+
+globalThis.window.fetch = originalFetch;
+delete globalThis.Element;
 
 delete globalThis.document;
 delete globalThis.MutationObserver;

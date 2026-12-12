@@ -9,7 +9,7 @@ import path from 'node:path';
 const indexModule = await import(new URL('../index.js', import.meta.url).href);
 const {
   banCidrOf, bannedHostsOf, normalizeAccessCode, createChoiceCenter,
-  contentRevOf, cacheSkipReason, describeAgentError, parseUpstream, resolveUpstream,
+  contentRevOf, cacheSkipReason, describeAgentError, parseUpstream, resolveUpstream, isLoopbackHost,
   localConfigPath, readLocalConfigFile, writeLocalConfigFile,
 } = indexModule;
 
@@ -45,6 +45,34 @@ check(
   JSON.stringify(parseUpstream('http://127.0.0.1:58945')) === JSON.stringify({ protocol: 'http:', host: '127.0.0.1', port: 58945 }),
   JSON.stringify(parseUpstream('http://127.0.0.1:58945')),
 );
+const loopback = [
+  ['127.0.0.1', true], ['::1', true], ['localhost', true], ['::ffff:127.0.0.1', true],
+  ['192.168.1.5', false], ['100.119.144.14', false], ['example.com', false],
+  ['127.evil.com', false], ['127.0.0.1.nip.io', false],
+];
+for (const [host, want] of loopback) {
+  check(`上游固定回环：isLoopbackHost(${host})`, isLoopbackHost(host) === want, String(want));
+}
+const refusedUpstream = resolveUpstream(
+  { get: () => undefined },
+  { upstream: 'http://192.168.1.5:43189' },
+  () => {},
+);
+check(
+  '上游固定回环：非回环的显式 upstream 被忽略',
+  refusedUpstream === null || refusedUpstream.host !== '192.168.1.5',
+  JSON.stringify(refusedUpstream),
+);
+const autoOffMachine = resolveUpstream(
+  { get: (name) => (name === 'webServer' ? { getOrigin: () => 'http://192.168.1.5:58945' } : undefined) },
+  { upstream: 'auto' },
+  () => {},
+);
+check(
+  '上游固定回环：auto 探到的非回环地址也被忽略',
+  autoOffMachine === null || isLoopbackHost(autoOffMachine.host),
+  JSON.stringify(autoOffMachine),
+);
 const originAuto = resolveUpstream(
   { get: (name) => (name === 'webServer' ? { getOrigin: () => 'http://127.0.0.1:58945' } : undefined) },
   { upstream: 'auto' },
@@ -71,6 +99,16 @@ check(
 // 只有当前那张（dsh-auth-fresh）才算数 —— 否则「只凭 cookie 名字」的伪造在测试里也能过。
 const upstream = http.createServer((req, res) => {
   const cookie = String(req.headers.cookie ?? '');
+  // 只回「收了多少字节」：给未授权请求体的上限测试用（不读完整份就不回，正好能看住切断点）
+  if (req.url.startsWith('/echo-body')) {
+    let received = 0;
+    req.on('data', (c) => { received += c.length; });
+    req.on('end', () => {
+      res.writeHead(200, { 'content-type': 'text/plain' });
+      res.end(`received=${received}`);
+    });
+    return;
+  }
   const token = new URL(req.url, 'http://x').searchParams.get('token');
   const hasFresh = /(?:^|;\s*)dsh-auth-fresh(?:=|;|$)/.test(cookie);
   const hasStale = /(?:^|;\s*)dsh-auth-stale(?:=|;|$)/.test(cookie);
@@ -93,7 +131,7 @@ const upstream = http.createServer((req, res) => {
   }
   res.writeHead(200, { 'content-type': 'text/plain' });
   res.end(
-    `upstream host=${req.headers.host} origin=${req.headers.origin ?? '-'} xff=${req.headers['x-forwarded-for'] ?? '-'} token=${token ?? '-'}`,
+    `upstream host=${req.headers.host} origin=${req.headers.origin ?? '-'} xff=${req.headers['x-forwarded-for'] ?? '-'} xfp=${req.headers['x-forwarded-proto'] ?? '-'} token=${token ?? '-'} path=${req.url}`,
   );
 });
 upstream.on('upgrade', (req, socket) => {
@@ -124,8 +162,12 @@ const makeCtx = (extra = {}) => {
 const readUrl = (file) => {
   const text = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
   // The fork prints English; keep accepting the upstream Chinese label so a merge stays easy.
+  // 没生成时那行是「(not generated yet)」/「（尚未生成）」：按空格切出来的第一个词是 "(not"，
+  // 不能当成网址（以前只有中文标签，这个坑一直没被踩到）。
   const m = /(?:Remote access URL|远程访问网址): (\S+)/.exec(text);
-  return { text, url: m && m[1] !== '（尚未生成）' && m[1] !== '(not generated yet)' ? m[1] : '' };
+  const raw = m?.[1] ?? '';
+  const url = raw && !raw.startsWith('(') && !raw.startsWith('（') ? raw : '';
+  return { text, url };
 };
 
 /** 状态文件里的监听端口：同样同时接受英文标签与上游的中文标签 */
@@ -182,6 +224,22 @@ check('HTTP 转发到上游', body.includes('upstream host='), body.slice(0, 80)
 check('Host 改写成上游 authority', body.includes(`host=127.0.0.1:${upPort}`), (body.match(/host=[^ ]+/) ?? [''])[0]);
 check('Origin 一并改写', body.includes(`origin=http://127.0.0.1:${upPort}`), (body.match(/origin=[^ ]+/) ?? [''])[0]);
 check('补上 x-forwarded-for', /xff=127\.0\.0\.1/.test(body), (body.match(/xff=[^ ]+/) ?? [''])[0]);
+// 我们是第一跳：客户端自称的 X-Forwarded-For 不是事实，必须被覆盖
+const spoofedXff = await call(port1, { path: '/', headers: { 'x-forwarded-for': '1.2.3.4' } });
+check(
+  '客户端自称的 X-Forwarded-For 被覆盖',
+  /xff=127\.0\.0\.1\b/.test(spoofedXff.body) && !spoofedXff.body.includes('1.2.3.4'),
+  (spoofedXff.body.match(/xff=[^ ]+/) ?? [''])[0],
+);
+check('X-Forwarded-Proto 跟随上游协议（http）', /xfp=http\b/.test(spoofedXff.body), (spoofedXff.body.match(/xfp=[^ ]+/) ?? [''])[0]);
+
+// 没设密码（透明门）时，严格端点靠「整条 Cookie 头回放给上游核对」：
+// 浏览器会同时带着旧的一张和新的一张，只发旧的那张会让本来有效的页面 401。
+const replayCfg = await call(port1, {
+  path: '/__remote_access__/config',
+  headers: { cookie: 'dsh-auth-stale=1; dsh-auth-fresh=1', accept: 'application/json' },
+});
+check('无密码模式：多张 dsh-auth 整条回放，旧的前面也能过（200）', replayCfg.status === 200, `HTTP ${replayCfg.status}`);
 
 // ---- 场景 2：WebSocket 升级透传 ----
 // 升级请求现在也要过访问门：带一张上游认得的 DSH cookie 才算已授权（伪造的名字不再算数）。
@@ -290,21 +348,97 @@ check(
 const fresh = await call(port4, { path: '/?token=TESTTOKEN' });
 check('本实例当前的票可用', fresh.status === 200 && fresh.body.includes('upstream host='), `HTTP ${fresh.status}`);
 
-const wrong = await unlockO(port4, 'code=000000');
-check('密码错误 → 403', wrong.status === 403, `HTTP ${wrong.status}`);
-await sleep(300); // 等它把「排除的网段」写进本用户配置
+// 同源表单正常计数（不是所有 POST 都被拦下）
+const posOrigin = await call(port4, {
+  method: 'POST',
+  path: '/__remote_access__/unlock',
+  headers: { 'content-type': 'application/x-www-form-urlencoded', origin: `http://127.0.0.1:${port4}` },
+  body: 'code=000000',
+});
 check(
-  '错一次就写进本用户配置的「排除的网段」',
-  (currentConfig().denyCidrs ?? []).includes('127.0.0.1/32'),
+  '同源 Origin → 计入次数（attempt 1/3）',
+  posOrigin.status === 403 && /attempt 1 of 3/.test(posOrigin.body),
+  `HTTP ${posOrigin.status} ${posOrigin.body.trim()}`,
+);
+check(
+  '密码错误不写本用户配置',
+  (currentConfig().denyCidrs ?? []).length === 0,
   JSON.stringify(currentConfig().denyCidrs),
 );
-const banned = await call(port4, { headers: { accept: 'text/html' } });
-check('拉黑后一律 403', banned.status === 403, `HTTP ${banned.status}`);
+const wrong2 = await unlockO(port4, 'code=000000');
+check(
+  '密码错误 2/3 → 403 并报次数',
+  wrong2.status === 403 && /attempt 2 of 3/.test(wrong2.body),
+  `HTTP ${wrong2.status} ${wrong2.body.trim()}`,
+);
+const stillOpen = await call(port4, { headers: { accept: 'text/html' } });
+check('两次错误后仍然可达（不误锁）', stillOpen.status === 200, `HTTP ${stillOpen.status}`);
 
-// 解封 = 把「排除的网段」里那一项删掉（新实例按新配置起来）
+// 跨站表单不能借这个端点把手机锁死：同源检查先于计数
+const crossSite = await call(port4, {
+  method: 'POST',
+  path: '/__remote_access__/unlock',
+  headers: { 'content-type': 'application/x-www-form-urlencoded', origin: 'http://evil.example' },
+  body: 'code=000000',
+});
+check(
+  '跨站 Origin → 403，且不计入次数',
+  crossSite.status === 403 && /cross-origin/.test(crossSite.body),
+  `HTTP ${crossSite.status} ${crossSite.body.trim()}`,
+);
+// 没有 Sec-Fetch-Site 时，Origin 只对「地址字面量」可信：一个解析到本机的域名也算跨站
+const nameHost = await call(port4, {
+  method: 'POST',
+  path: '/__remote_access__/unlock',
+  headers: { 'content-type': 'application/x-www-form-urlencoded', origin: 'http://rebind.example:80', host: 'rebind.example:80' },
+  body: 'code=000000',
+});
+check(
+  'Host 是域名（无 Sec-Fetch-Site）→ 403，且不计入次数',
+  nameHost.status === 403 && /cross-origin/.test(nameHost.body),
+  `HTTP ${nameHost.status} ${nameHost.body.trim()}`,
+);
+const wrong3 = await unlockO(port4, 'code=000000');
+check(
+  '第三次错误 → 403 并封 15 分钟',
+  wrong3.status === 403 && /blocked for 15 minutes/.test(wrong3.body),
+  `HTTP ${wrong3.status} ${wrong3.body.trim()}`,
+);
+const banned = await call(port4, { headers: { accept: 'text/html' } });
+check('封禁期内一律 403', banned.status === 403, `HTTP ${banned.status}`);
+
+// 状态文件写入被合并：一连串被拒请求不该一次次同步写盘（F9）
+const realWriteFile = fs.writeFileSync;
+let statusWrites = 0;
+fs.writeFileSync = (...args) => { statusWrites += 1; return realWriteFile.apply(fs, args); };
+try {
+  await Promise.all(Array.from({ length: 8 }, () => call(port4, { headers: { accept: 'text/html' } })));
+  await sleep(400);
+} finally {
+  fs.writeFileSync = realWriteFile;
+}
+check('连续被拒：状态文件写盘被合并（8 个请求 ≤ 2 次）', statusWrites <= 2, `${statusWrites} writes`);
+
+// 解封 = 重启（定时封禁只在内存里；配置里不再留下任何封禁条目）
 const dispose5 = apply(makeCtx(), unlockCfg);
 await sleep(400);
-const port5 = Number(new URL(readUrl(statusFile2).url).port);
+let port5 = Number(new URL(readUrl(statusFile2).url).port);
+check(
+  '重启后定时封禁自动消失',
+  (currentConfig().denyCidrs ?? []).length === 0,
+  JSON.stringify(currentConfig().denyCidrs),
+);
+
+// 成功解锁会把错误计数清零：两次打错 + 一次输对之后，再错一次应当重新从 1/3 起算
+await unlockO(port5, 'code=000000');
+await unlockO(port5, 'code=000000');
+const goodAfterTypos = await unlockO(port5, 'code=864209');
+const afterGood = await unlockO(port5, 'code=000000');
+check(
+  '成功解锁清零错误计数（再错一次仍是 1/3）',
+  goodAfterTypos.status === 303 && afterGood.status === 403 && /attempt 1 of 3/.test(afterGood.body),
+  `good=${goodAfterTypos.status} after=${afterGood.status} ${afterGood.body.trim()}`,
+);
 const ok = await unlockO(port5, 'code=864209');
 const setCookie = String(ok.headers['set-cookie'] ?? '');
 check('密码正确 → 303 + 放行 cookie', ok.status === 303 && setCookie.includes('dsh-ra-ok='), `HTTP ${ok.status}`);
@@ -340,6 +474,96 @@ check(
   JSON.stringify({ status: unlockedCfg.status, accessCode: unlockedJson?.config?.accessCode, has: unlockedJson?.config?.hasAccessCode }),
 );
 
+// 远程页面只能改外观与通知偏好：网络与凭据必须在电脑上改
+const remoteWiden = await call(port5, {
+  method: 'POST',
+  path: '/__remote_access__/config',
+  headers: { cookie, 'content-type': 'application/json', accept: 'application/json' },
+  body: JSON.stringify({ patch: { listen: ['0.0.0.0'], allowCidrs: ['0.0.0.0/0'] } }),
+});
+check(
+  '远程改配置：网络键被拒（403）',
+  remoteWiden.status === 403 && /cannot change/.test(remoteWiden.body),
+  `HTTP ${remoteWiden.status} ${remoteWiden.body.slice(0, 120)}`,
+);
+check(
+  '远程改配置：被拒后监听网段不变',
+  JSON.stringify(currentConfig().listen) === JSON.stringify(['127.0.0.1']),
+  JSON.stringify(currentConfig().listen),
+);
+// 白名单回归：六个「只能在电脑上改」的键，**单独**提交也必须 403。
+// 只测 listen / allowCidrs 这类根本不在名单里的键，白名单里误加了 port 或 accessCode 也测不出来。
+const beforeHostOnly = currentConfig();
+const hostOnlyProbes = {
+  enabled: false,
+  port: 19401,
+  allowCidrs: ['0.0.0.0/0'],
+  denyCidrs: ['100.64.0.0/10'],
+  maxConnections: 999,
+  accessCode: 'zz9999',
+};
+for (const [key, value] of Object.entries(hostOnlyProbes)) {
+  const res = await call(port5, {
+    method: 'POST',
+    path: '/__remote_access__/config',
+    headers: { cookie, 'content-type': 'application/json', accept: 'application/json' },
+    body: JSON.stringify({ patch: { [key]: value } }),
+  });
+  check(
+    `远程改配置：${key} 单独提交也被拒（403）`,
+    res.status === 403 && JSON.stringify(currentConfig()[key]) === JSON.stringify(beforeHostOnly[key]),
+    `HTTP ${res.status} ${key}=${JSON.stringify(currentConfig()[key])}`,
+  );
+}
+const remoteTheme = await call(port5, {
+  method: 'POST',
+  path: '/__remote_access__/config',
+  headers: { cookie, 'content-type': 'application/json', accept: 'application/json' },
+  body: JSON.stringify({ patch: { remoteTheme: 'dark' } }),
+});
+check(
+  '远程改配置：外观键仍可写（200）',
+  remoteTheme.status === 200 && currentConfig().remoteTheme === 'dark',
+  `HTTP ${remoteTheme.status} theme=${currentConfig().remoteTheme}`,
+);
+// 缓存键会改变代理的行为，它必须进 RESTART_KEYS：保存后监听要重挂（端口随之变化）
+const portBeforeCache = Number(new URL(readUrl(statusFile2).url).port);
+const remoteCache = await call(port5, {
+  method: 'POST',
+  path: '/__remote_access__/config',
+  headers: { cookie, 'content-type': 'application/json', accept: 'application/json' },
+  body: JSON.stringify({ patch: { cacheEnabled: false } }),
+});
+await sleep(500);
+const portAfterCache = Number(new URL(readUrl(statusFile2).url).port);
+check(
+  '远程改缓存键 → 生效（监听重挂）',
+  remoteCache.status === 200 && currentConfig().cacheEnabled === false && portAfterCache !== portBeforeCache,
+  `HTTP ${remoteCache.status} enabled=${currentConfig().cacheEnabled} port ${portBeforeCache}→${portAfterCache}`,
+);
+port5 = portAfterCache;
+const remoteCred = await call(port5, {
+  method: 'POST',
+  path: '/__remote_access__/config',
+  headers: { cookie, 'content-type': 'application/json', accept: 'application/json' },
+  body: JSON.stringify({ patch: { accessCode: 'bad code!', clearAccessCode: true } }),
+});
+check(
+  '远程改配置：凭据键被拒，密码仍是原来那个',
+  remoteCred.status === 403 && currentConfig().accessCode === '864209',
+  `HTTP ${remoteCred.status} code=${currentConfig().accessCode}`,
+);
+
+const remotePerm = await call(port5, {
+  path: '/__remote_access__/permission',
+  headers: { cookie, accept: 'application/json' },
+});
+check(
+  '手机页不能改默认权限预设（403）',
+  remotePerm.status === 403 && /computer only/.test(remotePerm.body),
+  `HTTP ${remotePerm.status} ${remotePerm.body.slice(0, 80)}`,
+);
+
 // 已授权但 URL 上带着旧票：转发前必须换成本实例当前这张，否则 DSH 会回它自己的 401
 const swapped = await call(port5, {
   path: '/?token=STALE-FROM-ANOTHER-INSTANCE',
@@ -368,18 +592,65 @@ check(
   healed.status === 303 && String(healed.headers['set-cookie'] ?? '').includes('dsh-auth-fresh'),
   `HTTP ${healed.status} ${String(healed.headers['set-cookie'] ?? '').slice(0, 40)}`,
 );
-const healedNav = await call(port5, { headers: { cookie: 'dsh-auth-fresh', accept: 'text/html' } });
+const healedNav = await call(port5, { headers: { cookie: `dsh-auth-fresh; ${cookie}`, accept: 'text/html' } });
 check(
   '换到新 cookie 后正常直达上游',
   healedNav.status === 200 && healedNav.body.includes('upstream host='),
   `HTTP ${healedNav.status}`,
 );
-const noTicket = await call(port5, { headers: { cookie: 'dsh-auth-fresh' } });
+const noTicket = await call(port5, { headers: { cookie: `dsh-auth-fresh; ${cookie}` } });
 check(
   '有效 cookie 不会被塞票（塞了 DSH 每次都会 303）',
   noTicket.status === 200 && noTicket.body.includes('token=-'),
   noTicket.body,
 );
+
+// 补票必须保留原有查询串（旧实现会把 `&token=..&` 整段吞掉，`?a=1&b=2` 变成 `?a=1b=2`）
+const queryKeep = await call(port5, {
+  path: '/?a=1&token=STALE-FROM-ANOTHER-INSTANCE&b=2',
+  headers: { cookie, accept: 'text/html' },
+});
+check(
+  '补票不破坏原查询串',
+  queryKeep.status === 200 &&
+    queryKeep.body.includes('path=/?a=1&b=2&token=TESTTOKEN') &&
+    !queryKeep.body.includes('STALE'),
+  (queryKeep.body.match(/path=[^ ]+/) ?? [''])[0],
+);
+
+// 解锁端点只认 POST：GET 不能被当普通路径转给上游
+const unlockGet = await call(port5, { path: '/__remote_access__/unlock', headers: { accept: 'text/html' } });
+check('GET /__remote_access__/unlock → 405（不转发）', unlockGet.status === 405, `HTTP ${unlockGet.status}`);
+
+// 未授权的大请求体：按声明的 Content-Length 直接 413，不往上游灌
+const oversizeBody = Buffer.alloc(1100 * 1024, 0x61);
+const bigRes = await call(port5, {
+  method: 'POST',
+  path: '/',
+  headers: { 'content-type': 'application/octet-stream', 'content-length': String(oversizeBody.length) },
+  body: oversizeBody,
+});
+check('未授权的大请求体被 413 挡下', bigRes.status === 413, `HTTP ${bigRes.status}`);
+
+// 分块（无 Content-Length）同样要在越过上限时立刻切断，而不是先灌给上游
+const chunkedBody = Buffer.alloc(2 * 1024 * 1024, 0x62);
+const chunkedRes = await call(port5, {
+  method: 'POST',
+  path: '/echo-body',
+  headers: { 'content-type': 'application/octet-stream' },
+  body: chunkedBody,
+});
+check('未授权的分块大请求体也被切断（413）', chunkedRes.status === 413, `HTTP ${chunkedRes.status}`);
+
+// 解锁表单超过 2 KB：readSmallBody 拒绝 → 400，且不会留下未处理的 rejection
+const obeseForm = 'code=' + 'a'.repeat(4096);
+const obeseRes = await call(port5, {
+  method: 'POST',
+  path: '/__remote_access__/unlock',
+  headers: { 'content-type': 'application/x-www-form-urlencoded' },
+  body: obeseForm,
+});
+check('解锁表单超过 2 KB → 400（不是崩溃）', obeseRes.status === 400, `HTTP ${obeseRes.status}`);
 
 // ---- 场景 5e：访问门的回归点 ----
 const dotCfg = await call(port5, { path: '/__remote_access__/./config', headers: { accept: 'application/json' } });
@@ -395,8 +666,8 @@ const multi = await call(port5, {
 let multiJson = null;
 try { multiJson = JSON.parse(multi.body); } catch { /* 非 JSON */ }
 check(
-  '多张 dsh-auth：整条 Cookie 头一起核对，旧的那张在前也能过',
-  multi.status === 200 && multiJson?.ok === true,
+  '有密码时：只有 dsh-auth、没有放行 cookie → 401（改密码后必须重新解锁）',
+  multi.status === 401 && multiJson?.ok === false,
   `HTTP ${multi.status}`,
 );
 const nearMiss = await call(port5, {
@@ -517,7 +788,62 @@ check('端口被占用：重启后仍用记住的端口', fbPort2 === fbPort1 &&
 disposeFb2();
 await new Promise((r) => occupier.close(r));
 
-// ---- 场景 5e：改密码不影响已登录状态（放行密钥与 accessCode 解耦）----
+// ---- 场景 5f：地址晚出现（开机先起 DSH、Tailscale 后拿到地址）→ 自动补挂监听 ----
+// 线上事故：开机 13:22 起 DSH，Tailscale 还没拿到 100.x 地址，插件扫到空列表就永久放弃，
+// 手机端一直打不开。修好以后：空结果只记一次，之后每 5 秒重扫接口，地址一出现就补挂。
+const realNetworkInterfaces = os.networkInterfaces;
+const retryFile = path.join(os.tmpdir(), `ra-retry-${Date.now()}.txt`);
+let fakeInterfaces = () => ({});
+os.networkInterfaces = () => fakeInterfaces();
+const disposeRetry = apply(makeCtx(), {
+  allowCidrs: ['127.0.0.0/8'],
+  listen: 'auto',
+  port: 0,
+  upstream: `http://127.0.0.1:${upPort}`,
+  urlFile: retryFile,
+});
+await sleep(700);
+const retryBefore = readUrl(retryFile);
+check(
+  '地址晚出现：先如实记录「没有可用地址」并说明会重试',
+  retryBefore.url === '' && /retrying every 5 s/.test(retryBefore.text),
+  (retryBefore.text.match(/No allowed local address[^\n]*/) ?? ['(没有这条记录)'])[0].slice(0, 80),
+);
+await sleep(5200); // 跨过一个重试周期，地址仍未出现
+const retryQuiet = readUrl(retryFile);
+check(
+  '地址仍然缺席：重试不刷屏（那条警告只记一次）',
+  retryQuiet.url === '' && (retryQuiet.text.match(/No allowed local address/g) ?? []).length === 1,
+  `${(retryQuiet.text.match(/No allowed local address/g) ?? []).length} 条`,
+);
+fakeInterfaces = () => ({
+  fake0: [{
+    address: '127.0.0.1',
+    netmask: '255.0.0.0',
+    family: 'IPv4',
+    mac: '00:00:00:00:00:00',
+    internal: false,
+    cidr: '127.0.0.1/8',
+  }],
+});
+let retryUrl = '';
+const retryDeadline = Date.now() + 8000;
+while (Date.now() < retryDeadline && !retryUrl) {
+  await sleep(200);
+  retryUrl = readUrl(retryFile).url;
+}
+check('地址晚出现：下一个重试周期内自动补挂监听', retryUrl.startsWith('http://127.0.0.1:'), retryUrl || '(没有网址)');
+const retryPort = retryUrl ? Number(new URL(retryUrl).port) : 0;
+const retryRes = retryPort ? await call(retryPort, { path: '/' }) : { status: 0, body: '' };
+check(
+  '地址晚出现：补挂后代理照常转发',
+  retryRes.status === 200 && retryRes.body.includes('upstream host='),
+  `HTTP ${retryRes.status}`,
+);
+disposeRetry();
+os.networkInterfaces = realNetworkInterfaces;
+
+// ---- 场景 5e：改密码会撤销所有设备的放行 cookie（签名密钥跟着密码走）----
 const rotFile = path.join(os.tmpdir(), `ra-rot-${Date.now()}.txt`);
 const rotCfg = {
   allowCidrs: ['127.0.0.0/8'],
@@ -532,7 +858,37 @@ await sleep(400);
 const rotHome = currentHome;
 const port7 = Number(new URL(readUrl(rotFile).url).port);
 const firstUnlock = await unlockO(port7, 'code=864209');
-const cookie7 = String(firstUnlock.headers['set-cookie'] ?? '').split(';')[0];
+const setCookie7 = String(firstUnlock.headers['set-cookie'] ?? '');
+const cookie7 = setCookie7.split(';')[0];
+check(
+  '放行 cookie 是 v2 形式（版本.签发时间.nonce.mac）',
+  /^dsh-ra-ok=v2\.\d+\.[0-9a-f]{8,}\.[0-9a-f]{64}$/.test(cookie7),
+  cookie7.slice(0, 40),
+);
+const secondUnlock = await unlockO(port7, 'code=864209');
+const cookie7b = String(secondUnlock.headers['set-cookie'] ?? '').split(';')[0];
+check('每台设备一张 cookie（同一个密码两次解锁值不同）', cookie7 !== cookie7b, `${cookie7.slice(0, 24)} vs ${cookie7b.slice(0, 24)}`);
+const legacyCookie = await call(port7, {
+  path: '/__remote_access__/config',
+  headers: { cookie: 'dsh-ra-ok=' + 'de'.repeat(32), accept: 'application/json' },
+});
+check('旧格式（无版本的裸密钥）cookie 不再放行', legacyCookie.status === 401, `HTTP ${legacyCookie.status}`);
+// 篡改任一字段都会改写签名输入，MAC 不再匹配
+const flipLast = (value) => value.slice(0, -1) + (value.endsWith('a') ? 'b' : 'a');
+const rawCookie7 = cookie7.replace(/^dsh-ra-ok=/, '');
+const parts7 = rawCookie7.split('.');
+const tamperedMac = ['dsh-ra-ok=' + [parts7[0], parts7[1], parts7[2], flipLast(parts7[3])].join('.')];
+const tamperedMacRes = await call(port7, {
+  path: '/__remote_access__/config',
+  headers: { cookie: tamperedMac[0], accept: 'application/json' },
+});
+check('篡改 MAC → 401', tamperedMacRes.status === 401, `HTTP ${tamperedMacRes.status}`);
+const tamperedNonce = ['dsh-ra-ok=' + [parts7[0], parts7[1], flipLast(parts7[2]), parts7[3]].join('.')];
+const tamperedNonceRes = await call(port7, {
+  path: '/__remote_access__/config',
+  headers: { cookie: tamperedNonce[0], accept: 'application/json' },
+});
+check('篡改 nonce → 401', tamperedNonceRes.status === 401, `HTTP ${tamperedNonceRes.status}`);
 const beforeRotate = await call(port7, { headers: { cookie: cookie7, accept: 'text/html' } });
 check('改密码前：放行 cookie 可用', beforeRotate.status === 200 && beforeRotate.body.includes('upstream host='), `HTTP ${beforeRotate.status}`);
 dispose7();
@@ -543,9 +899,52 @@ const dispose7b = indexModule.apply(makeCtx());
 await sleep(400);
 const port7b = Number(new URL(readUrl(rotFile).url).port);
 const afterRotate = await call(port7b, { headers: { cookie: cookie7, accept: 'text/html' } });
-check('改密码后：同一个 cookie 仍然可用（不踢人）', afterRotate.status === 200 && afterRotate.body.includes('upstream host='), `HTTP ${afterRotate.status}`);
+// 改密码会换掉 cookie 的签名密钥：所有设备都被撤销（这是有意为之的撤销口）
+check(
+  '改密码后：先前那张 cookie 失效（撤销所有设备）',
+  !afterRotate.body.includes('upstream host=') && afterRotate.body.includes('/__remote_access__/unlock'),
+  `HTTP ${afterRotate.status}`,
+);
 const staleCode = await unlockO(port7b, 'code=864209');
 check('改密码后：旧密码不再放行', staleCode.status === 403, `HTTP ${staleCode.status}`);
+
+// ---- 场景 5f：cookie 的服务器端有效期（把 TTL 调短，再拿一份新模块实例）----
+process.env.RA_UNLOCK_TTL_MS = '120';
+const shortModule = await import(new URL(`../index.js?ttl=${Date.now()}`, import.meta.url).href);
+delete process.env.RA_UNLOCK_TTL_MS;
+const ttlHome = fs.mkdtempSync(path.join(os.tmpdir(), 'ra-ttl-'));
+const ttlFile = path.join(ttlHome, 'remote-access-url.txt');
+process.env.DSH_HOME = ttlHome;
+writeLocalConfigFile(localConfigPath(), {
+  allowCidrs: ['127.0.0.0/8'],
+  listen: ['127.0.0.1'],
+  port: 0,
+  upstream: `http://127.0.0.1:${upPort}`,
+  urlFile: ttlFile,
+  accessCode: '864209',
+});
+const disposeTtl = shortModule.apply(makeCtx());
+await sleep(400);
+const ttlPort = Number(new URL(readUrl(ttlFile).url).port);
+const ttlUnlock = await unlockO(ttlPort, 'code=864209');
+const ttlCookie = String(ttlUnlock.headers['set-cookie'] ?? '').split(';')[0];
+const ttlFresh = await call(ttlPort, {
+  path: '/__remote_access__/config',
+  headers: { cookie: ttlCookie, accept: 'application/json' },
+});
+check('TTL 内：cookie 可用', ttlFresh.status === 200, `HTTP ${ttlFresh.status}`);
+await sleep(300);
+const ttlStale = await call(ttlPort, {
+  path: '/__remote_access__/config',
+  headers: { cookie: ttlCookie, accept: 'application/json' },
+});
+check(
+  '超过服务器端 TTL → 401（不看浏览器的 Max-Age）',
+  ttlStale.status === 401,
+  `HTTP ${ttlStale.status}`,
+);
+disposeTtl();
+process.env.DSH_HOME = rotHome;
 
 for (const d of [dispose1, dispose2, dispose3, dispose4, dispose5, dispose7b]) {
   try { d(); } catch { /* 忽略 */ }
@@ -949,6 +1348,19 @@ offWake();
 resolveQuestion();
 clearB();
 check('待答中心：订阅可以退订，退订后不再被叫醒', wakeSeen.length === 1);
+
+// 审批请求走同一条待答通道（approval/request 的载荷只有 agent 与 callId，不读工具参数）
+const clearApproval = center.trackApproval({ callId: 'call-approval', agent: { session: { title: '夜间构建' } } });
+const approvalView = center.view({ notifyOnChoice: true, notifyOnlyWhenWindowHidden: true });
+check(
+  '待答中心：审批请求记成「待批准」并带上会话标题',
+  approvalView.pending.length === 1 &&
+    approvalView.pending[0].header === 'Approval needed' &&
+    approvalView.pending[0].question.includes('夜间构建'),
+  JSON.stringify(approvalView.pending[0] ?? {}).slice(0, 90),
+);
+clearApproval();
+check('待答中心：审批清除后不再待答（幂等）', center.pendingCount() === 0 && (clearApproval(), center.pendingCount() === 0));
 check('待答中心：开关原样透给外壳', (() => {
   const off = center.view({ notifyOnChoice: false, notifyOnlyWhenWindowHidden: false });
   return off.enabled === false && off.onlyWhenWindowHidden === false;
@@ -960,6 +1372,8 @@ const notifyFile = path.join(os.tmpdir(), `ra-notify-${Date.now()}.txt`);
 let presenceHandler = null;
 let questionListener = null;
 let questionListenerPrepend = null;
+let approvalListener = null;
+let approvalListenerPrepend = null;
 /** 「一轮结束」那两个监听：agent/status（running ↔ idle）与 agent/error */
 let agentStatusListener = null;
 let agentErrorListener = null;
@@ -974,6 +1388,10 @@ const notifyCtx = makeCtx({
     if (event === 'user-questions/request') {
       questionListener = listener;
       questionListenerPrepend = options?.prepend === true;
+    }
+    if (event === 'approval/request') {
+      approvalListener = listener;
+      approvalListenerPrepend = options?.prepend === true;
     }
     // 「一轮结束」那两个事件：宿主侧只观察、不改行为，测试里把监听收起来手动喂
     if (event === 'agent/status') agentStatusListener = listener;
@@ -993,6 +1411,8 @@ const notifyStatus = readUrl(notifyFile);
 const notifyPort = notifyStatus.url ? Number(new URL(notifyStatus.url).port) : 0;
 const notifyToken = notifyStatus.url ? new URL(notifyStatus.url).searchParams.get('token') : '';
 check('通知端点：默认挂上了 user-questions/request 监听', typeof questionListener === 'function');
+check('通知端点：默认挂上了 approval/request 监听（少了它审批永远不上手机）', typeof approvalListener === 'function');
+check('通知端点：审批监听也挂在最外层（prepend）', approvalListenerPrepend === true, String(approvalListenerPrepend));
 check(
   '通知端点：这条监听挂在最外层（prepend）—— 官方转发会持有请求且不调 next()，排在后面就轮不到',
   questionListenerPrepend === true,
@@ -1084,6 +1504,33 @@ check(
 const afterAnswer = JSON.parse((await call(notifyPort, { path: notifyPath(`?token=${notifyToken}`) })).body);
 check('通知端点：回答之后待答清空（手机上的通知该消失）', afterAnswer.pending.length === 0);
 
+// 审批请求：同一条待答通道（工具要跑、要你点头）。监听只观察，不抢答官方回答者。
+let releaseApproval;
+const approvalGate = new Promise((r) => { releaseApproval = r; });
+let approvalNextCalls = 0;
+const approvalFlow = approvalListener(
+  { callId: 'approval-1', agent: { session: { title: '夜间构建' } } },
+  () => { approvalNextCalls += 1; return approvalGate; },
+);
+const withApproval = JSON.parse((await call(notifyPort, { path: notifyPath(`?token=${notifyToken}`) })).body);
+check(
+  '通知端点：审批请求 → 待答里出现「待批准」（缺它手机上永远不响）',
+  withApproval.pending.length === 1 &&
+    withApproval.pending[0].header === 'Approval needed' &&
+    withApproval.pending[0].question.includes('夜间构建'),
+  JSON.stringify(withApproval.pending[0] ?? {}).slice(0, 110),
+);
+check(
+  '通知端点：审批监听不抢答（把 next() 的结果原样交回瀑布）',
+  typeof approvalFlow?.then === 'function' && approvalNextCalls === 1,
+  `next 调用 ${approvalNextCalls} 次`,
+);
+releaseApproval(true);
+await approvalFlow;
+await sleep(30);
+const afterApproval = JSON.parse((await call(notifyPort, { path: notifyPath(`?token=${notifyToken}`) })).body);
+check('通知端点：批准之后待答清空', afterApproval.pending.length === 0);
+
 // 窗口可见性：本机页面 POST 上来，端点里就能看到（这也是「电脑只有托盘」的判据）
 const presenceServer = http.createServer((req, res) => presenceHandler(req, res));
 await new Promise((r) => presenceServer.listen(0, '127.0.0.1', r));
@@ -1108,6 +1555,8 @@ check('窗口可见性：body 不是 JSON → 400', (await postPresence('visible
 check('窗口可见性：字段类型不对 → 400', (await postPresence('{"visible":"yes"}')).status === 400);
 
 // 关掉开关：外壳仍能轮询，但会看到 enabled=false（它据此完全不打扰用户）
+// 先停掉上一个实例：两个实例写同一份状态文件时，晚到的写会把新的那份盖掉。
+dispose16();
 const dispose17 = apply(notifyCtx, {
   allowCidrs: ['127.0.0.0/8'],
   listen: ['127.0.0.1'],
@@ -1990,6 +2439,158 @@ const badBackups = fs.readdirSync(badHome).filter((n) => n.startsWith('remote-ac
 check('坏文件：先备份、再按默认值重建', badRebuilt.ok && badBackups.length === 1, `${badBackups.length} 个备份`);
 disposeBad2();
 await new Promise((r) => seedUp.close(r));
+
+// ---- 场景 14：回环链接透传（手机上点 http://127.0.0.1:<port>/…）----
+//
+// 手机打开 127.0.0.1 指的是手机自己，所以宿主必须替它去连本机那个端口。要点：
+//   · 只有打开开关才存在这条路径；
+//   · 拿到的网址带一次性令牌，首次请求换成 cookie 再 302 到原路径；
+//   · 令牌绑定一个端口，换个端口就用不了；
+//   · 目标看到的 Host 是 127.0.0.1:<自己的端口>（开发服务器按 Host 拒绝外来请求）。
+const loopTarget = http.createServer((req, res) => {
+  res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+  res.end(`<h1>local service</h1><p>${req.method} ${req.url}</p><p>host=${req.headers.host}</p><p>cookie=${req.headers.cookie ?? ''}</p>`);
+});
+await new Promise((r) => loopTarget.listen(0, '127.0.0.1', r));
+const loopTargetPort = loopTarget.address().port;
+const loopTarget2 = http.createServer((req, res) => { res.writeHead(200).end('second'); });
+await new Promise((r) => loopTarget2.listen(0, '127.0.0.1', r));
+const loopTarget2Port = loopTarget2.address().port;
+
+const loopFile = path.join(os.tmpdir(), `ra-loop-${Date.now()}.txt`);
+const loopUp = http.createServer((req, res) => { res.writeHead(200).end('ui'); });
+await new Promise((r) => loopUp.listen(0, '127.0.0.1', r));
+const loopUpPort = loopUp.address().port;
+const disposeLoop = apply(makeCtx(), {
+  allowCidrs: ['127.0.0.0/8'],
+  listen: ['127.0.0.1'],
+  port: 0,
+  upstream: `http://127.0.0.1:${loopUpPort}`,
+  urlFile: loopFile,
+  accessCode: '864209',
+  loopbackLinks: true,
+});
+await sleep(400);
+const loopText = fs.readFileSync(loopFile, 'utf8');
+const loopPort = Number(URL_PORT.exec(loopText)?.[1] ?? 0);
+check('回环透传：状态文件写明开关状态', /Loopback links: on/.test(loopText), (loopText.match(/Loopback links: [^\n]*/) ?? ['(无)'])[0].slice(0, 80));
+
+const loopUnlock = await unlockO(loopPort, 'code=864209');
+const loopCookie = String(loopUnlock.headers['set-cookie'] ?? '').split(';')[0];
+check('回环透传：先解锁拿 cookie', loopUnlock.status === 303 && loopCookie.startsWith('dsh-ra-ok='), `HTTP ${loopUnlock.status}`);
+
+const mint = (opts) => call(loopPort, {
+  method: 'POST',
+  path: '/__remote_access__/loop',
+  headers: { cookie: loopCookie, 'content-type': 'application/json' },
+  body: JSON.stringify(opts),
+});
+const mintNoAuth = await call(loopPort, {
+  method: 'POST',
+  path: '/__remote_access__/loop',
+  headers: { 'content-type': 'application/json' },
+  body: JSON.stringify({ port: loopTargetPort, path: '/' }),
+});
+check('回环透传：没有凭据 → 401', mintNoAuth.status === 401, `HTTP ${mintNoAuth.status}`);
+
+const minted = await mint({ port: loopTargetPort, path: '/hello?x=1' });
+let mintedJson = {};
+try { mintedJson = JSON.parse(minted.body); } catch { /* 下面断言会失败 */ }
+check('回环透传：拿到镜像网址', minted.status === 200 && mintedJson.ok === true && String(mintedJson.url).includes('/__ra_loop_open__'), `HTTP ${minted.status} ${minted.body.slice(0, 120)}`);
+const mirrorUrl = String(mintedJson.url ?? '');
+const mirror = (() => { try { return new URL(mirrorUrl); } catch { return null; } })();
+check('回环透传：镜像网址是可解析的 http 地址', mirror !== null && mirror.protocol === 'http:' && Number(mirror.port) > 0, mirrorUrl);
+
+const handshake = mirror ? await call(Number(mirror.port), { path: mirror.pathname + mirror.search }) : { status: 0, headers: {} };
+const loopAuthority = String(handshake.headers['set-cookie'] ?? '').split(';')[0];
+check('回环透传：首次访问 → 302 到原路径', handshake.status === 302 && handshake.headers.location === '/hello?x=1', `HTTP ${handshake.status} location=${handshake.headers.location}`);
+check('回环透传：换到绑定端口的那张 cookie', loopAuthority.startsWith('dsh-ra-loop='), loopAuthority.slice(0, 24));
+
+const forwarded = mirror ? await call(Number(mirror.port), { path: '/hello?x=1', headers: { cookie: loopAuthority } }) : { status: 0, body: '' };
+check('回环透传：带 cookie 时真的取到本机服务', forwarded.status === 200 && forwarded.body.includes('local service'), `HTTP ${forwarded.status}`);
+check('回环透传：目标看到的 Host 是它自己的回环地址', forwarded.body.includes(`host=127.0.0.1:${loopTargetPort}`), (forwarded.body.match(/host=[^\n<]*/) ?? ['(无)'])[0]);
+check('回环透传：我们自己的 cookie 不会转给目标', !forwarded.body.includes('dsh-ra-loop='), (forwarded.body.match(/cookie=[^\n<]*/) ?? ['(无)'])[0]);
+
+const noCookie = mirror ? await call(Number(mirror.port), { path: '/hello?x=1' }) : { status: 0, body: '' };
+check('回环透传：镜像不是无门槛的（没 cookie → 401）', noCookie.status === 401, `HTTP ${noCookie.status}`);
+
+// 令牌绑定端口：换一个镜像端口就该被拒
+const minted2 = await mint({ port: loopTarget2Port, path: '/' });
+let mintedJson2 = {};
+try { mintedJson2 = JSON.parse(minted2.body); } catch { /* 忽略 */ }
+const mirror2 = (() => { try { return new URL(String(mintedJson2.url ?? '')); } catch { return null; } })();
+const crossToken = mirror2 ? await call(Number(mirror2.port), { path: String(mirror.search ?? '') ? mirror.pathname + mirror.search : '/' }) : { status: 0 };
+check('回环透传：一个端口的令牌不能开另一个端口', mirror2 !== null && crossToken.status === 403, `HTTP ${crossToken.status}`);
+
+// 指向 DSH 自己：不必镜像，同源路径即可
+const sameOrigin = await mint({ port: loopUpPort, path: '/session/abc' });
+let sameJson = {};
+try { sameJson = JSON.parse(sameOrigin.body); } catch { /* 忽略 */ }
+check('回环透传：指向 DSH 自己的链接走同源', sameOrigin.status === 200 && sameJson.ok === true && sameJson.sameOrigin === true && sameJson.url === '/session/abc', sameOrigin.body.slice(0, 120));
+
+disposeLoop();
+await sleep(150);
+
+// 开关默认关；端口白名单生效
+const loopOffFile = path.join(os.tmpdir(), `ra-loop-off-${Date.now()}.txt`);
+const disposeLoopOff = apply(makeCtx(), {
+  allowCidrs: ['127.0.0.0/8'],
+  listen: ['127.0.0.1'],
+  port: 0,
+  upstream: `http://127.0.0.1:${loopUpPort}`,
+  urlFile: loopOffFile,
+  accessCode: '864209',
+});
+await sleep(400);
+const loopOffPort = Number(URL_PORT.exec(fs.readFileSync(loopOffFile, 'utf8'))?.[1] ?? 0);
+const loopOffUnlock = await unlockO(loopOffPort, 'code=864209');
+const loopOffCookie = String(loopOffUnlock.headers['set-cookie'] ?? '').split(';')[0];
+const loopOffMint = await call(loopOffPort, {
+  method: 'POST',
+  path: '/__remote_access__/loop',
+  headers: { cookie: loopOffCookie, 'content-type': 'application/json' },
+  body: JSON.stringify({ port: loopTargetPort, path: '/' }),
+});
+check('回环透传：默认关闭（loopbackLinks 不写就是关）', loopOffMint.status === 403, `HTTP ${loopOffMint.status}`);
+check('回环透传：关闭时状态文件也写明', /Loopback links: off/.test(fs.readFileSync(loopOffFile, 'utf8')));
+disposeLoopOff();
+await sleep(150);
+
+const loopAllowFile = path.join(os.tmpdir(), `ra-loop-allow-${Date.now()}.txt`);
+const disposeLoopAllow = apply(makeCtx(), {
+  allowCidrs: ['127.0.0.0/8'],
+  listen: ['127.0.0.1'],
+  port: 0,
+  upstream: `http://127.0.0.1:${loopUpPort}`,
+  urlFile: loopAllowFile,
+  accessCode: '864209',
+  loopbackLinks: true,
+  loopbackPorts: [loopTarget2Port],
+});
+await sleep(400);
+const loopAllowPort = Number(URL_PORT.exec(fs.readFileSync(loopAllowFile, 'utf8'))?.[1] ?? 0);
+const loopAllowUnlock = await unlockO(loopAllowPort, 'code=864209');
+const loopAllowCookie = String(loopAllowUnlock.headers['set-cookie'] ?? '').split(';')[0];
+const blockedMint = await call(loopAllowPort, {
+  method: 'POST',
+  path: '/__remote_access__/loop',
+  headers: { cookie: loopAllowCookie, 'content-type': 'application/json' },
+  body: JSON.stringify({ port: loopTargetPort, path: '/' }),
+});
+const allowedMint = await call(loopAllowPort, {
+  method: 'POST',
+  path: '/__remote_access__/loop',
+  headers: { cookie: loopAllowCookie, 'content-type': 'application/json' },
+  body: JSON.stringify({ port: loopTarget2Port, path: '/' }),
+});
+check('回环透传：白名单之外的端口 → 403', blockedMint.status === 403, `HTTP ${blockedMint.status}`);
+check('回环透传：白名单之内的端口照常', allowedMint.status === 200, `HTTP ${allowedMint.status}`);
+disposeLoopAllow();
+await sleep(150);
+await new Promise((r) => loopTarget.close(r));
+await new Promise((r) => loopTarget2.close(r));
+await new Promise((r) => loopUp.close(r));
+
 for (const dir of [onlyHome, seedHome, badHome]) {
   try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* 忽略 */ }
 }

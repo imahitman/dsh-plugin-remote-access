@@ -35,6 +35,14 @@ window.__ModuleLoader__.load({
      */
     const CLIENT_VERSION = '1.5.0';
 
+    // The computer edits everything; a phone page may change appearance, cache and
+    // notification preferences only. The host enforces the same split, so hiding these rows
+    // here keeps the phone page from offering a control whose save would come back as 403.
+    // Which page this is comes from ctx.remote.$host.isLoopback, the same signal the rest of
+    // this file uses (layout, presence, audit) — not from window.location, so a stubbed page
+    // in the tests behaves exactly like the real one.
+    const HOST_ONLY_KEYS = new Set(['enabled', 'port', 'allowCidrs', 'denyCidrs', 'maxConnections', 'accessCode']);
+
     // 表单字段（配置只存在本用户 JSON 里；Host 用 DEFAULTS 做同样的归一化）
     const FIELDS = [
       // 分节（section）只是版式：让设置页读起来像一份配置清单，而不是一串控件。
@@ -42,7 +50,7 @@ window.__ModuleLoader__.load({
       { key: 'enabled', type: 'boolean', section: 'Service', label: 'Enable', hint: 'Turn it off to stop listening; no need to uninstall the plugin.' },
       { key: 'port', type: 'number', section: 'Service', label: 'Port', placeholder: '0=random', hint: 'Pin it if you want to bookmark it (default 0 = OS-assigned)' },
       { key: 'allowCidrs', type: 'list', section: 'Service', label: 'Allowed subnets', placeholder: 'One per line', hint: 'The only security boundary; with listen=auto it is also what picks the local address to listen on' },
-      { key: 'denyCidrs', type: 'list', section: 'Service', label: 'Excluded subnets', placeholder: 'One per line', hint: 'Exceptions to the allowlist; any address that gets the password wrong is added here automatically — delete an entry to unblock it' },
+      { key: 'denyCidrs', type: 'list', section: 'Service', label: 'Excluded subnets', placeholder: 'One per line', hint: 'Manual exceptions to the allowlist — delete an entry to unblock it. A wrong access code no longer adds entries here: that block is timed and lifts by itself' },
       { key: 'maxConnections', type: 'number', section: 'Service', label: 'Max connections', placeholder: '0=unlimited' },
       {
         key: 'logLevel',
@@ -55,10 +63,10 @@ window.__ModuleLoader__.load({
           { value: 'debug', label: 'Verbose' },
         ],
       },
-      { key: 'accessCode', type: 'password', section: 'Access control', label: 'Access password', placeholder: '4-12 letters or digits', hint: 'Set it and you no longer need to copy a token: open the bare address on your phone and enter it once; one wrong entry blocks that address. The current code is never shown — leave this blank to keep it, or type a new one to replace it' },
+      { key: 'accessCode', type: 'password', section: 'Access control', label: 'Access password', placeholder: '4-12 letters or digits', hint: 'Set it and you no longer need to copy a token: open the bare address on your phone and enter it once; three wrong entries block that address for 15 minutes. The current code is never shown — leave this blank to keep it, or type a new one to replace it' },
       // 安卓外壳的状态栏通知：宿主只负责回答「有没有选择在等 / 电脑窗口可见吗」，
       // 弹不弹、弹什么由 App 自己决定（它才知道自己在不在前台）
-      { key: 'notifyOnChoice', type: 'boolean', section: 'Phone notifications', label: 'Notify phone on questions', hint: 'When the model asks a question (ask_user_question) and nobody answers, have the app show a status bar notification' },
+      { key: 'notifyOnChoice', type: 'boolean', section: 'Phone notifications', label: 'Notify phone when the model needs you', hint: 'When the model asks a question (ask_user_question) or a tool waits for your approval, and nobody answers on the computer, have the app show a status bar notification' },
       { key: 'notifyOnFinish', type: 'boolean', section: 'Phone notifications', label: 'Notify phone when a turn ends', hint: 'Covers both normal completion and errors; errors carry a category (bad model output format / insufficient balance / network unreachable / rate limited…)' },
       { key: 'notifyOnlyWhenWindowHidden', type: 'boolean', section: 'Phone notifications', label: 'Only when the window is not visible', hint: 'Stay quiet while the DSH window is visible on the desktop; turn this off and it alerts whenever the app is not in the foreground' },
       {
@@ -1890,6 +1898,105 @@ html[data-ra-layout="phone"] [class*="_4AI11G_label"] {
     }
 
     /**
+     * 回环链接：`http://127.0.0.1:<port>/…` 在手机上指的是**手机自己**。
+     *
+     * 只在远程页面接管（本机页面本来就打得开）。点中这种链接时先问宿主：「这个端口我能
+     * 从哪条入口打开」，宿主要么给一个同源的路径（链接指向 DSH 自己），要么为这个端口
+     * 起一个镜像监听并回一条带一次性令牌的网址。令牌换 cookie、302 到原路径，之后的每个
+     * 请求都带 cookie —— 于是页面的绝对路径、WebSocket 都与桌面上一致。
+     *
+     * 打开位置：优先应用内「浏览器」页签（手机上没有弹窗也能开）；没有这个页签才退回
+     * `window.open`，再不行就整页跳转。都失败时按原来的方式打开（行为不比以前差）。
+     */
+    function startLoopbackLinks(ctx) {
+      if (typeof document === 'undefined' || typeof window === 'undefined') return () => {};
+      // 本机页面不接管：那里的 127.0.0.1 本来就是对的
+      try {
+        if (ctx?.remote?.$host?.isLoopback !== false) return () => {};
+      } catch { return () => {}; }
+
+      const LOOPBACK = (host) => {
+        const h = String(host ?? '').toLowerCase();
+        if (h === 'localhost' || h === '::1' || h === '[::1]') return true;
+        return /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(h);
+      };
+
+      /** 应用内浏览器页签：手机上这是唯一不依赖弹窗的打开方式 */
+      const openInBrowserTab = (url) => {
+        try {
+          const tabs = typeof ctx?.get === 'function' ? ctx.get('sidebarRightTabs') : undefined;
+          const sidebar = typeof ctx?.get === 'function' ? ctx.get('sidebarRight') : undefined;
+          if (tabs && typeof tabs.get === 'function' && tabs.get('browser') !== undefined
+            && sidebar && typeof sidebar.openTab === 'function') {
+            sidebar.openTab('browser', { params: { url } });
+            return true;
+          }
+        } catch { /* 没有侧栏就退回弹窗 */ }
+        return false;
+      };
+
+      const openUrl = (url) => {
+        if (openInBrowserTab(url)) return;
+        try {
+          if (window.open(url, '_blank', 'noopener,noreferrer')) return;
+        } catch { /* 弹窗被拦 */ }
+        try { window.location.assign(url); } catch { /* 什么都不做 */ }
+      };
+
+      const resolve = async (href, port, scheme, path) => {
+        const res = await window.fetch('/__remote_access__/loop', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ port, scheme, path }),
+          cache: 'no-store',
+        });
+        if (res.status === 404) throw new Error('host plugin has no loopback endpoint (update it and restart DSH)');
+        if (res.status === 401 || res.status === 403) {
+          const body = await res.json().catch(() => ({}));
+          throw new Error(body?.error || 'loopback link refused');
+        }
+        if (!res.ok) throw new Error(`loopback link failed (${res.status})`);
+        return res.json();
+      };
+
+      const onClick = (event) => {
+        if (event.defaultPrevented) return;
+        if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+        const target = event.target instanceof Element ? event.target : null;
+        const anchor = target ? target.closest('a[href]') : null;
+        if (!anchor) return;
+        let url = null;
+        try {
+          url = new URL(anchor.getAttribute('href') ?? '', window.location.href);
+        } catch { return; }
+        if (url.protocol !== 'http:' && url.protocol !== 'https:') return;
+        if (!LOOPBACK(url.hostname)) return;
+        // 从这一刻起这一击归我们：DSH 自己的 window.open 在手机上是被拦掉的那一条路
+        event.preventDefault();
+        event.stopPropagation();
+        const port = url.port ? Number(url.port) : (url.protocol === 'https:' ? 443 : 80);
+        resolve(anchor.href, port, url.protocol.slice(0, -1), `${url.pathname}${url.search}${url.hash}`)
+          .then((answer) => {
+            if (!answer?.ok || !answer.url) throw new Error(answer?.error || 'no url');
+            if (answer.sameOrigin) {
+              // 指向 DSH 自己：同源，直接在当前页面打开
+              try { window.location.assign(answer.url); } catch { /* 忽略 */ }
+              return;
+            }
+            openUrl(answer.url);
+          })
+          .catch((error) => {
+            try { console.warn('DSH remote access: loopback link not proxied —', error?.message || error); } catch { /* 忽略 */ }
+            // 失败时保持原来的行为（手机浏览器会打开一个新标签页，安卓壳里则什么也没有）
+            try { window.open(anchor.href, '_blank', 'noopener,noreferrer'); } catch { /* 忽略 */ }
+          });
+      };
+
+      document.addEventListener('click', onClick, true);
+      return () => { try { document.removeEventListener('click', onClick, true); } catch { /* 忽略 */ } };
+    }
+
+    /**
      * 「新会话默认权限」小胶囊。
      *
      * DSH 自己的权限选择器只在**已经有会话投影**时出现，所以新建会话时选不了写权限
@@ -2400,9 +2507,11 @@ html[data-ra-layout="phone"] [class*="_4AI11G_label"] {
         // 输入区的「默认权限」胶囊：新会话没有会话投影时也能先定写权限
         const stopChip = startPermissionChip(ctx);
         const stopStats = startStatsButton(ctx);
+        // 远程页面上的 127.0.0.1 链接：交给宿主的镜像入口打开
+        const stopLoopLinks = startLoopbackLinks(ctx);
         try {
           if (typeof ctx.effect === 'function') ctx.effect(() => stopLayout);
-          if (typeof ctx.effect === 'function') ctx.effect(() => () => { stopLayout(); stopUi(); stopPresence(); stopChip(); stopStats(); });
+          if (typeof ctx.effect === 'function') ctx.effect(() => () => { stopLayout(); stopUi(); stopPresence(); stopChip(); stopStats(); stopLoopLinks(); });
         } catch { /* 忽略 */ }
 
         function Panel() {
@@ -2419,6 +2528,8 @@ html[data-ra-layout="phone"] [class*="_4AI11G_label"] {
           const isLocal = (() => {
             try { return ctx.remote?.$host?.isLoopback === true; } catch { return false; }
           })();
+          // 本机页面显示全部；远程页面只留外观 / 缓存 / 通知（宿主对同一组键做同一个白名单）
+          const visibleFields = (list) => (isLocal ? list : list.filter((field) => !HOST_ONLY_KEYS.has(field.key)));
           const source = snap.value;
 
           /**
@@ -2583,7 +2694,7 @@ html[data-ra-layout="phone"] [class*="_4AI11G_label"] {
               // （老配置 + 新字段），直接拿裸值比会把它当成「用户改过」而多写一次默认值。
               const baseView = draftFrom(base);
               const changed = {};
-              for (const field of FIELDS) {
+              for (const field of visibleFields(FIELDS)) {
                 const next = encode(field, current[field.key]);
                 const before = encode(field, baseView[field.key]);
                 if (JSON.stringify(next) !== JSON.stringify(before)) changed[field.key] = next;
@@ -2650,8 +2761,8 @@ html[data-ra-layout="phone"] [class*="_4AI11G_label"] {
           // 分组：都是可折叠的下一级菜单，默认收起（手机上不能一进来就铺满屏）。
           // 标题上带「已改 N 项」，收起来也知道动过没有 —— 判据是「与出厂默认值不同」，
           // 布尔项要按布尔比（否则默认就开着的那几项会被算成「已改」）。
-          const uiFields = FIELDS.filter((field) => field.group === 'ui');
-          const cacheFields = FIELDS.filter((field) => field.group === 'cache');
+          const uiFields = visibleFields(FIELDS).filter((field) => field.group === 'ui');
+          const cacheFields = visibleFields(FIELDS).filter((field) => field.group === 'cache');
           const changedCount = (fields) => fields.filter((field) => {
             const raw = current[field.key];
             const fallback = DEFAULTS[field.key];
@@ -2961,7 +3072,7 @@ html[data-ra-layout="phone"] [class*="_4AI11G_label"] {
           );
 
           // 分组之外的都排在主区（缓存与 UI 设置都收在各自的下一级菜单里）
-          const mainRows = renderSections(FIELDS.filter((field) => !field.group));
+          const mainRows = renderSections(visibleFields(FIELDS).filter((field) => !field.group));
 
           return h(
             'div',

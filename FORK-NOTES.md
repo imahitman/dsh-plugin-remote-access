@@ -6,6 +6,60 @@ authentication bypass and two smaller gate defects. It is installed from
 `C:\Workspace\deepseek-harness\third_party\dsh-plugin-remote-access` into the
 `desktop` DSH profile as a linked bundle.
 
+### Fourth round: loopback links
+
+A chat link such as `http://127.0.0.1:5173/` names the computer. On a remote page it
+resolves against the phone, so it opened nothing (and the Android shell blocks `window.open`
+outright, so the tap did nothing at all). The remote page now takes that click over.
+
+- The page asks `POST /__remote_access__/loop` for a destination. The answer is a per-port
+  **mirror listener** on the host's own remote interface, plus a one-time token bound to
+  that scheme+port. The first visit trades the token for a cookie and redirects to the
+  original path.
+- A mirror is a real origin, not a path prefix under the remote entry. That is the whole
+  point: a path prefix breaks every root-absolute URL a dev server emits (`/src/main.tsx`,
+  `/@vite/client`) and cannot carry a WebSocket honestly. The cost is one listener per
+  target port, capped (`loopbackMaxPorts`) and closed when idle (`loopbackIdleMinutes`).
+- The cookie is signed with the same persisted secret and access code as the unlock cookie,
+  names one port, and expires after 12 h. A token for 5173 is refused by the mirror for
+  8080. DSH's ticket is never sent to a target, and the mirror never reuses the unlock
+  cookie.
+- Where it opens: the in-app Browser tab when that tab type exists (no popup, so it works in
+  the Android shell too), then a new tab, then the current page.
+- Off by default (`loopbackLinks: false`): it puts local services other than DSH in reach of
+  the allowed subnet. `loopbackPorts` narrows it to a list.
+- Links to the upstream port are answered as `sameOrigin` and need no mirror at all.
+- Tested by 14 checks in `tools/test-remote-access.mjs` (token binding, allowlist, 401
+  without the cookie, Host/Origin rewrite, 302 handshake) and 9 in `tools/test-client.mjs`
+  (interception, in-app tab, fallback, same-origin). `tools/e2e-loopback.mjs --verify`
+  walks the whole chain against the live DSH.
+
+### Second hardening round (after the first audit)
+
+- The unlock cookie is per device and server-checked: `v2.<issued>.<nonce>.<mac>`, signed
+  with `HMAC(secret, current access code)`, rejected after 30 days. Changing the access
+  code now **signs every device out** — the earlier design deliberately did not, so a
+  leaked cookie outlived every password change. Existing devices unlock once more.
+- `/__remote_access__/permission` is answered 403 on the proxy mount: the default
+  permission preset is host-wide, so only the computer changes it.
+- A wrong access code blocks the address for 15 minutes after three misses (memory only);
+  it no longer writes `denyCidrs`. Manual entries there stay authoritative.
+- The proxy's config mount accepts appearance, cache and notification keys only; the
+  upstream is pinned to loopback; the instance ticket is never appended for a non-loopback
+  target.
+
+### Third round: the remaining cheap fixes
+
+- Status-file writes are coalesced (250 ms) and a stopped instance no longer writes one:
+  a rejected request used to trigger a full render plus a synchronous write.
+- `X-Forwarded-For` is replaced with the peer instead of appended; `X-Forwarded-Proto`
+  follows the upstream protocol.
+- An unauthenticated request may not push more than 1 MiB of body through the proxy.
+- `GET /__remote_access__/unlock` answers 405 instead of being proxied.
+- `withTicket()` edits the query parameter list, so `?a=1&token=X&b=2` stays `?a=1&b=2`
+  instead of collapsing into `?a=1b=2`.
+- The terminal catch of the unlock chain can no longer raise an unhandled rejection.
+
 ## Why the fork
 
 A forged `Cookie: dsh-auth-x=1` header satisfied `gate.authorize()`, which trusted
@@ -137,9 +191,9 @@ C:\Workspace\deepseek-harness\tmp\gradle-8.13\bin\gradle.bat -p android assemble
 ## Verification
 
 ```
-node tools/test-remote-access.mjs   # 182 checks
-node tools/test-client.mjs          # 32 checks
-node tools/check-config-schema.mjs  # 13 checks
+node tools/test-remote-access.mjs   # 256 checks
+node tools/test-client.mjs          # 42 checks
+node tools/check-config-schema.mjs  # 14 checks
 node tools/check-dsh-compat.mjs     # needs an unpacked DSH runtime
 ```
 
@@ -167,8 +221,10 @@ Recovery (no restart of DSH needed):
 2. confirm a listener exists: `Get-NetTCPConnection -State Listen -LocalPort 19388`;
 3. confirm the status file has a URL line again.
 
-A proper fix is a short retry while no listener exists (for example every 30 s), or
-re-running `start()` when the interface set changes. Not implemented.
+A proper fix is a short retry while no listener exists, or re-running `start()` when the
+interface set changes. **This fork now does the former**: while no allowed address exists it
+rescans the interfaces every 5 s and starts listening the moment one appears (see the README
+diagnostics section, `No allowed local address yet`).
 
 ## Limits of the fix
 
