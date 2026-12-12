@@ -13,26 +13,31 @@ resolves against the phone, so it opened nothing (and the Android shell blocks `
 outright, so the tap did nothing at all). The remote page now takes that click over.
 
 - The page asks `POST /__remote_access__/loop` for a destination. The answer is a per-port
-  **mirror listener** on the host's own remote interface, plus a one-time token bound to
-  that scheme+port. The first visit trades the token for a cookie and redirects to the
-  original path.
+  **mirror listener** on the host's own remote interface, plus a token bound to that
+  scheme+port, the peer address and this run of the listener. The first visit trades the
+  token for a cookie and redirects to the original path.
 - A mirror is a real origin, not a path prefix under the remote entry. That is the whole
   point: a path prefix breaks every root-absolute URL a dev server emits (`/src/main.tsx`,
   `/@vite/client`) and cannot carry a WebSocket honestly. The cost is one listener per
   target port, capped (`loopbackMaxPorts`) and closed when idle (`loopbackIdleMinutes`).
 - The cookie is signed with the same persisted secret and access code as the unlock cookie,
-  names one port, and expires after 12 h. A token for 5173 is refused by the mirror for
-  8080. DSH's ticket is never sent to a target, and the mirror never reuses the unlock
-  cookie.
+  names one port and one peer, and expires after 12 h; a listener restart voids it. A token
+  for 5173 is refused by the mirror for 8080, and a leaked URL is useless from another
+  address. HTTP and WebSocket both pass; the mirror keeps `Connection`/`Upgrade` for the
+  handshake and pipeline the response so a dying target cannot hang the phone.
+- Cookies are host-scoped in a browser, so a mirror origin receives the remote entry's
+  cookies too: `dsh-ra-ok`, every `dsh-auth-*` and the mirror cookie itself are stripped
+  before a request reaches the target. DSH's ticket is never sent to a target.
 - Where it opens: the in-app Browser tab when that tab type exists (no popup, so it works in
   the Android shell too), then a new tab, then the current page.
 - Off by default (`loopbackLinks: false`): it puts local services other than DSH in reach of
   the allowed subnet. `loopbackPorts` narrows it to a list.
 - Links to the upstream port are answered as `sameOrigin` and need no mirror at all.
-- Tested by 14 checks in `tools/test-remote-access.mjs` (token binding, allowlist, 401
-  without the cookie, Host/Origin rewrite, 302 handshake) and 9 in `tools/test-client.mjs`
-  (interception, in-app tab, fallback, same-origin). `tools/e2e-loopback.mjs --verify`
-  walks the whole chain against the live DSH.
+- Tested by 25 checks in `tools/test-remote-access.mjs` (token binding to port and peer,
+  allowlist, 401 without the cookie, cookie stripping, Host/Origin rewrite, 302 handshake,
+  WebSocket 101, plus four regression checks for the reviewed defects) and 9 in
+  `tools/test-client.mjs` (interception, in-app tab, fallback, same-origin).
+  `tools/e2e-loopback.mjs --verify` walks the whole chain against the live DSH.
 
 ### Second hardening round (after the first audit)
 
@@ -191,7 +196,7 @@ C:\Workspace\deepseek-harness\tmp\gradle-8.13\bin\gradle.bat -p android assemble
 ## Verification
 
 ```
-node tools/test-remote-access.mjs   # 256 checks
+node tools/test-remote-access.mjs   # 267 checks
 node tools/test-client.mjs          # 42 checks
 node tools/check-config-schema.mjs  # 14 checks
 node tools/check-dsh-compat.mjs     # needs an unpacked DSH runtime

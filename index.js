@@ -1366,12 +1366,26 @@ function rewriteToMirrorOrigin(value, target, mirrorOrigin) {
   return text;
 }
 
-/** Cookies forwarded to the target: everything except our own mirror credential. */
+/**
+ * Cookies forwarded to the target.
+ *
+ * Cookies are scoped by **host**, not by port, so the browser sends every cookie this host
+ * holds to a mirror origin too — including the unlock cookie and DSH's session cookies.
+ * Those are credentials for the remote entry, never for a local service: strip them.
+ */
 function withoutLoopCookie(header) {
   return String(header ?? '')
     .split(';')
     .map((part) => part.trim())
-    .filter((part) => part !== '' && !part.startsWith(`${LOOP_COOKIE}=`))
+    .filter((part) => {
+      if (part === '') return false;
+      const at = part.indexOf('=');
+      const name = (at < 0 ? part : part.slice(0, at)).trim().toLowerCase();
+      if (name === LOOP_COOKIE.toLowerCase()) return false;
+      if (name === UNLOCK_COOKIE.toLowerCase()) return false;
+      if (name.startsWith('dsh-auth-')) return false;
+      return true;
+    })
     .join('; ');
 }
 
@@ -1396,20 +1410,49 @@ function loopForwardHeaders(headers, target, peer) {
 }
 
 /**
+ * Headers for an upgrade handshake. `loopForwardHeaders` removes hop-by-hop headers, and
+ * `Connection`/`Upgrade` are exactly that — but an upgrade request needs them back, plus
+ * every header the client named in `Connection`.
+ */
+function loopUpgradeHeaders(headers, target, peer) {
+  const h = loopForwardHeaders(headers, target, peer);
+  const listed = String(headers.connection ?? '').split(',');
+  for (const raw of listed) {
+    const name = raw.trim().toLowerCase();
+    if (!name || name === 'close' || name === 'keep-alive') continue;
+    if (headers[name] !== undefined) h[name] = headers[name];
+  }
+  h.connection = 'Upgrade';
+  if (headers.upgrade !== undefined) h.upgrade = headers.upgrade;
+  return h;
+}
+
+/**
  * One mirror listener for one loopback target.
  *
  * @param addr      interface to bind (the address the page is already using)
  * @param cfg       current config
  * @param target    `{ protocol, host, port }` — always a loopback literal
  * @param note      logger
- * @param hooks     `{ allowed(peer), handshake(req,res), authorized(req), onListening(port), onError(err) }`
+ * @param hooks     `{ allowed(peer), touch(), handshake(req,res), authorized(req), onListening(port), onError(err) }`
  * @returns the server (already listening or about to)
  */
 function startLoopMirror(addr, cfg, target, note, hooks) {
   const mirrorOriginOf = (req) => `http://${String(req.headers.host ?? `${addr}:${target.port}`)}`;
+  // One keep-alive pool per mirror, destroyed with it: a pooled socket to the target must
+  // not outlive the mirror (and must not keep the target's server from closing in tests).
+  const secure = target.protocol === 'https:';
+  const agent = secure
+    ? new https.Agent({ keepAlive: true, rejectUnauthorized: false })
+    : new http.Agent({ keepAlive: true });
   const fail = (res, code, text) => {
     try {
-      if (!res.headersSent) res.writeHead(code, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
+      // 头已经发出去了就不能再写状态行：把这条残缺响应掐掉，让浏览器自己重试
+      if (res.headersSent) {
+        res.destroy();
+        return;
+      }
+      res.writeHead(code, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
       res.end(text);
     } catch { /* 下游已经断了 */ }
   };
@@ -1437,15 +1480,17 @@ function startLoopMirror(addr, cfg, target, note, hooks) {
         fail(res, 401, '401 unauthorized: open this link again from the DSH page\n');
         return;
       }
+      // 活跃使用不等于「刚发过牌」：页面每取一个资源都算一次，否则用着用着就被空闲清理关掉
+      try { hooks.touch?.(); } catch { /* 忽略 */ }
 
       const headers = loopForwardHeaders(req.headers, target, peer);
-      const secure = target.protocol === 'https:';
       const request = (secure ? https : http).request({
         host: target.host,
         port: target.port,
         method: req.method,
         path: req.url,
         headers,
+        agent,
         timeout: cfg.timeoutMs > 0 ? cfg.timeoutMs : 0,
         ...(secure ? { rejectUnauthorized: false } : {}),
       }, (upRes) => {
@@ -1457,7 +1502,15 @@ function startLoopMirror(addr, cfg, target, note, hooks) {
         // The handshake token never reaches the target page as a Referer.
         out['referrer-policy'] = 'no-referrer';
         res.writeHead(upRes.statusCode ?? 502, out);
-        upRes.pipe(res);
+        // pipeline, not pipe: when the target dies mid-body the phone's response must be
+        // destroyed too, or the request hangs with no end and no error (the main proxy hit
+        // exactly this and switched to pipeline for the same reason).
+        pipeline(upRes, res, (err) => {
+          if (err) {
+            note('debug', `Loopback mirror ${target.port}: response aborted (${err?.message})`);
+            try { res.destroy(); } catch { /* 已经断了 */ }
+          }
+        });
       });
       request.on('timeout', () => request.destroy(new Error('timeout waiting for the local service')));
       request.on('error', (err) => {
@@ -1473,14 +1526,28 @@ function startLoopMirror(addr, cfg, target, note, hooks) {
   };
 
   const server = http.createServer(handle);
+  // Destroying the pool cannot wait for 'close': a free keep-alive socket keeps the server
+  // open, so 'close' would never fire. closeMirror calls this before server.close().
+  server.raDispose = () => { try { agent.destroy(); } catch { /* 忽略 */ } };
+  server.on('close', () => { try { agent.destroy(); } catch { /* 忽略 */ } });
+  // Mirrors are part of the same surface, so the connection cap and the WebSocket switch
+  // apply to them exactly as they do to the main listener.
+  if (Number.isInteger(cfg.maxConnections) && cfg.maxConnections > 0) {
+    server.maxConnections = cfg.maxConnections;
+  }
   server.on('upgrade', (req, socket, head) => {
     try {
+      if (cfg.allowWebSocket === false) {
+        try { socket.destroy(); } catch { /* 已经断了 */ }
+        return;
+      }
       const peer = bareIp(socket.remoteAddress);
       if (!hooks.allowed(peer) || !hooks.authorized(req)) {
         try { socket.destroy(); } catch { /* 已经断了 */ }
         return;
       }
-      const headers = loopForwardHeaders(req.headers, target, peer);
+      try { hooks.touch?.(); } catch { /* 忽略 */ }
+      const headers = loopUpgradeHeaders(req.headers, target, peer);
       let raw = `${req.method} ${req.url} HTTP/1.1\r\n`;
       for (const [k, v] of Object.entries(headers)) {
         if (v === undefined) continue;
@@ -1504,6 +1571,11 @@ function startLoopMirror(addr, cfg, target, note, hooks) {
         : net.connect(target.port, target.host, () => onConnect(up));
       up.on('error', () => { try { socket.destroy(); } catch { /* 已经断了 */ } });
       socket.on('error', () => { try { up.destroy(); } catch { /* 已经断了 */ } });
+      // A destroyed downstream socket does not emit 'error'; without these, the upstream
+      // leg to the target would stay open (and keep the target's server up) after the page
+      // closes its connection.
+      socket.on('close', () => { try { up.destroy(); } catch { /* 已经断了 */ } });
+      up.on('close', () => { try { socket.destroy(); } catch { /* 已经断了 */ } });
     } catch (err) {
       note('error', `Loopback mirror upgrade exception (caught): ${err?.stack ?? err}`);
       try { socket.destroy(); } catch { /* 已经断了 */ }
@@ -2878,6 +2950,8 @@ export function apply(ctx) {
   /** One in-flight bind per mirror key, so two clicks cannot start two listeners. */
   const mirrorPending = new Map();
   let mirrorSweep = null;
+  /** Per-run id: a mirror cookie minted before a restart is refused after it. */
+  let loopBootId = '';
   let ticket = null; // 当前进程的 DSH token：给「已解锁但还没有 DSH cookie」的请求补票
   let closed = false;
   let cookieSecret = ''; // start() 里从持久化密钥读出来
@@ -3792,24 +3866,35 @@ export function apply(ctx) {
   /** Signing key for mirror cookies: same persisted secret and access code as the unlock gate. */
   const loopCookieKeyOf = () => hmacHex(cookieKeyOf(), `loop:${cfg.accessCode}`);
 
-  /** `loop.v1.<issued>.<nonce>.<scheme>.<port>.<mac>` — bound to one target. */
-  function mintLoopCookie(scheme, port) {
+  /**
+   * `loop.<version>.<boot>.<issued>.<nonce>.<scheme>.<port>.<peer>.<mac>`
+   *
+   * Bound to one target, one peer and one run of the listener: a link that leaks (history,
+   * logs, a screenshot) is useless from another address, and a restart voids every mirror
+   * cookie because the mirrors themselves are gone.
+   */
+  /** The peer as one dot-free token: an address contains dots (IPv4) or colons (IPv6). */
+  const peerTokenOf = (peer) => Buffer.from(String(peer)).toString('hex');
+
+  function mintLoopCookie(scheme, port, peer) {
     const issued = String(Date.now());
     const nonce = randomBytes(9).toString('hex');
-    const payload = `loop.${LOOP_COOKIE_VERSION}.${issued}.${nonce}.${scheme}.${port}`;
+    const payload = `loop.${LOOP_COOKIE_VERSION}.${loopBootId}.${issued}.${nonce}.${scheme}.${port}.${peerTokenOf(peer)}`;
     return `${payload}.${hmacHex(loopCookieKeyOf(), payload)}`;
   }
 
-  function verifyLoopCookie(value, scheme, port) {
+  function verifyLoopCookie(value, scheme, port, peer) {
     const parts = String(value ?? '').split('.');
-    if (parts.length !== 7 || parts[0] !== 'loop' || parts[1] !== LOOP_COOKIE_VERSION) return false;
-    const issued = Number(parts[2]);
+    if (parts.length !== 9 || parts[0] !== 'loop' || parts[1] !== LOOP_COOKIE_VERSION) return false;
+    if (parts[2] !== loopBootId) return false;
+    const issued = Number(parts[3]);
     if (!Number.isSafeInteger(issued) || issued <= 0) return false;
     const age = Date.now() - issued;
     if (age < 0 || age > LOOP_TTL_MS) return false;
-    if (parts[4] !== scheme || Number(parts[5]) !== Number(port)) return false;
-    const payload = parts.slice(0, 6).join('.');
-    return sameSecret(hmacHex(loopCookieKeyOf(), payload), parts[6]);
+    if (parts[5] !== scheme || Number(parts[6]) !== Number(port)) return false;
+    if (parts[7] !== peerTokenOf(peer)) return false;
+    const payload = parts.slice(0, 8).join('.');
+    return sameSecret(hmacHex(loopCookieKeyOf(), payload), parts[8]);
   }
 
   /** Whether a link to `port` may be opened: master switch plus the optional allowlist. */
@@ -3821,31 +3906,49 @@ export function apply(ctx) {
 
   function closeMirror(entry) {
     mirrors.delete(entry.key);
+    // The keep-alive pool first: a free socket would otherwise hold the server open forever.
+    try { entry.server?.raDispose?.(); } catch { /* 忽略 */ }
     try { entry.server?.closeAllConnections?.(); } catch { /* 忽略 */ }
     try { entry.server?.close(); } catch { /* 已关闭 */ }
   }
 
   function closeMirrors() {
     for (const entry of [...mirrors.values()]) closeMirror(entry);
+    // Bind-on-demand results that have not settled yet: their onListening sees a newer
+    // listenSeq and closes itself, so the map must not keep the promise around.
+    mirrorPending.clear();
     if (mirrorSweep) {
       clearInterval(mirrorSweep);
       mirrorSweep = null;
     }
   }
 
+  /**
+   * How often the sweep runs and how long a mirror may sit unused. The env overrides exist
+   * for the tests only; leave them unset in normal use.
+   */
+  function loopSweepMs() {
+    const raw = Number(process.env.RA_LOOP_SWEEP_MS ?? NaN);
+    return Number.isFinite(raw) && raw > 0 ? raw : 60_000;
+  }
+  function loopIdleMs() {
+    const raw = Number(process.env.RA_LOOP_IDLE_MS ?? NaN);
+    return Number.isFinite(raw) && raw > 0 ? raw : Math.max(1, cfg.loopbackIdleMinutes) * 60_000;
+  }
+
   /** Close mirrors nobody used for `loopbackIdleMinutes`; a stale cookie then stops working. */
   function startMirrorSweep() {
     if (mirrorSweep) return;
     mirrorSweep = setInterval(() => {
-      const limit = Math.max(1, cfg.loopbackIdleMinutes) * 60_000;
+      const limit = loopIdleMs();
       const now = Date.now();
       for (const entry of [...mirrors.values()]) {
         if (now - entry.lastUsed > limit) {
-          note('debug', `Loopback mirror 127.0.0.1:${entry.target.port} idle for ${Math.round((now - entry.lastUsed) / 60000)} min → closed`);
+          note('debug', `Loopback mirror 127.0.0.1:${entry.target.port} idle for ${Math.round((now - entry.lastUsed) / 1000)} s → closed`);
           closeMirror(entry);
         }
       }
-    }, 60_000);
+    }, loopSweepMs());
     try { mirrorSweep.unref?.(); } catch { /* 忽略 */ }
   }
 
@@ -3875,44 +3978,50 @@ export function apply(ctx) {
     }
     const target = { protocol: scheme === 'https' ? 'https:' : 'http:', host: '127.0.0.1', port };
     const entry = { key, addr, target, port: 0, server: null, lastUsed: Date.now() };
+    const seq = listenSeq;
+    const peerOf = (req) => bareIp(req.socket.remoteAddress);
     const pending = new Promise((resolve, reject) => {
       let settled = false;
       let server = null;
-      const finish = () => {
-        settled = true;
-        mirrorPending.delete(key);
-      };
       try {
         server = startLoopMirror(addr, cfg, target, note, {
           allowed: (peer) => peerAllowed(peer, cfg) && !gate.banned(peer),
+          touch: () => { entry.lastUsed = Date.now(); },
           handshake: (req, res) => handleLoopHandshake(req, res, entry),
-          authorized: (req) => verifyLoopCookie(cookieNamed(String(req.headers.cookie ?? ''), LOOP_COOKIE), scheme, port),
+          authorized: (req) => verifyLoopCookie(
+            cookieNamed(String(req.headers.cookie ?? ''), LOOP_COOKIE), scheme, port, peerOf(req),
+          ),
           onListening: (actual) => {
+            if (settled) return;
+            // 监听已经重挂/进程已退出：这次绑定来晚了，关掉它，别留一个没人管的监听
+            if (closed || seq !== listenSeq) {
+              settled = true;
+              try { server?.closeAllConnections?.(); } catch { /* 忽略 */ }
+              try { server?.close(); } catch { /* 忽略 */ }
+              reject(new Error('the remote entry restarted while this mirror was binding'));
+              return;
+            }
             entry.port = actual;
             entry.server = server;
             mirrors.set(key, entry);
-            if (!settled) {
-              finish();
-              resolve(entry);
-            }
+            settled = true;
+            resolve(entry);
           },
           onError: (err) => {
-            if (!settled) {
-              finish();
-              reject(err instanceof Error ? err : new Error(String(err?.message ?? err)));
-            }
+            if (settled) return;
+            settled = true;
+            reject(err instanceof Error ? err : new Error(String(err?.message ?? err)));
           },
         });
         entry.server = server;
       } catch (err) {
         // 绑定地址本身不合法（网卡刚消失）时 listen 会同步抛：这里收掉，别把请求挂死
-        if (!settled) {
-          finish();
-          reject(err);
-        }
+        reject(err);
       }
     });
     mirrorPending.set(key, pending);
+    const forget = () => { if (mirrorPending.get(key) === pending) mirrorPending.delete(key); };
+    pending.then(forget, forget);
     return pending;
   }
 
@@ -3926,12 +4035,12 @@ export function apply(ctx) {
       token = String(url.searchParams.get('t') ?? '');
       wanted = String(url.searchParams.get('p') ?? '/');
     } catch { /* 解析不了就按没带令牌 */ }
-    if (!verifyLoopCookie(token, scheme, entry.target.port)) {
+    if (!verifyLoopCookie(token, scheme, entry.target.port, bareIp(req.socket.remoteAddress))) {
       res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
       res.end('403 forbidden: this link is not valid for this port (open it again from the DSH page)\n');
       return;
     }
-    const location = wanted.startsWith('/') && !wanted.startsWith('//') && !/[\r\n]/.test(wanted) ? wanted : '/';
+    const location = wanted.startsWith('/') && !wanted.startsWith('//') && !/[\r\n\\]/.test(wanted) ? wanted : '/';
     entry.lastUsed = Date.now();
     res.writeHead(302, {
       location,
@@ -3967,7 +4076,7 @@ export function apply(ctx) {
     if (!Number.isInteger(port) || port <= 0 || port > 65535) {
       return reply(400, { ok: false, error: 'bad port' });
     }
-    if (!targetPath.startsWith('/') || targetPath.startsWith('//') || targetPath.length > 2048 || /[\r\n]/.test(targetPath)) {
+    if (!targetPath.startsWith('/') || targetPath.startsWith('//') || targetPath.length > 2048 || /[\r\n\\]/.test(targetPath)) {
       return reply(400, { ok: false, error: 'bad path' });
     }
     if (cfg.loopbackLinks !== true) {
@@ -3989,8 +4098,9 @@ export function apply(ctx) {
       return reply(400, { ok: false, error: 'request did not arrive on a remote-entry address' });
     }
     try {
+      const peer = bareIp(req.socket.remoteAddress);
       const entry = await ensureMirror(addr, scheme, port);
-      const token = mintLoopCookie(scheme, port);
+      const token = mintLoopCookie(scheme, port, peer);
       const hostForUrl = addr.includes(':') ? `[${addr}]` : addr;
       const url = `http://${hostForUrl}:${entry.port}${LOOP_OPEN_PATH}?t=${encodeURIComponent(token)}&p=${encodeURIComponent(targetPath)}`;
       note('info', `Loopback link: 127.0.0.1:${port} → ${hostForUrl}:${entry.port} for ${bareIp(req.socket.remoteAddress)}`);
@@ -4148,6 +4258,8 @@ export function apply(ctx) {
     stopServers();
     // 每次重挂都由一次明确的 start() 驱动（开机、改配置、重试成功）：诊断信息重新说一遍。
     addressMissLogged = false;
+    // Mirror cookies die with the listener that minted them (the mirrors do too).
+    loopBootId = randomBytes(6).toString('hex');
     // A listener restart usually follows a config change (port, upstream): verdicts about
     // the previous upstream must not authorize against the new one.
     dshCookieVerdicts.clear();

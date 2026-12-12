@@ -2451,6 +2451,11 @@ const loopTarget = http.createServer((req, res) => {
   res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
   res.end(`<h1>local service</h1><p>${req.method} ${req.url}</p><p>host=${req.headers.host}</p><p>cookie=${req.headers.cookie ?? ''}</p>`);
 });
+// 开发服务器的 HMR 走 WebSocket：镜像必须把升级握手也转过去
+loopTarget.on('upgrade', (req, socket) => {
+  socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n');
+  socket.write('hello-from-target');
+});
 await new Promise((r) => loopTarget.listen(0, '127.0.0.1', r));
 const loopTargetPort = loopTarget.address().port;
 const loopTarget2 = http.createServer((req, res) => { res.writeHead(200).end('second'); });
@@ -2506,13 +2511,63 @@ const loopAuthority = String(handshake.headers['set-cookie'] ?? '').split(';')[0
 check('回环透传：首次访问 → 302 到原路径', handshake.status === 302 && handshake.headers.location === '/hello?x=1', `HTTP ${handshake.status} location=${handshake.headers.location}`);
 check('回环透传：换到绑定端口的那张 cookie', loopAuthority.startsWith('dsh-ra-loop='), loopAuthority.slice(0, 24));
 
-const forwarded = mirror ? await call(Number(mirror.port), { path: '/hello?x=1', headers: { cookie: loopAuthority } }) : { status: 0, body: '' };
+const forwarded = mirror ? await call(Number(mirror.port), {
+  path: '/hello?x=1',
+  headers: { cookie: `dsh-ra-ok=v2.dead.beef.cafe; dsh-auth-fake=1; keep=yes; ${loopAuthority}` },
+}) : { status: 0, body: '' };
 check('回环透传：带 cookie 时真的取到本机服务', forwarded.status === 200 && forwarded.body.includes('local service'), `HTTP ${forwarded.status}`);
 check('回环透传：目标看到的 Host 是它自己的回环地址', forwarded.body.includes(`host=127.0.0.1:${loopTargetPort}`), (forwarded.body.match(/host=[^\n<]*/) ?? ['(无)'])[0]);
 check('回环透传：我们自己的 cookie 不会转给目标', !forwarded.body.includes('dsh-ra-loop='), (forwarded.body.match(/cookie=[^\n<]*/) ?? ['(无)'])[0]);
+// Cookie 按主机共享，不按端口：浏览器会把远程入口的凭据一起送到镜像 origin。
+check(
+  '回环透传：解锁 cookie 与 DSH 会话 cookie 都不转给目标',
+  !forwarded.body.includes('dsh-ra-ok=') && !forwarded.body.includes('dsh-auth-'),
+  (forwarded.body.match(/cookie=[^\n<]*/) ?? ['(无)'])[0],
+);
+check('回环透传：目标自己的 cookie 照常转发', forwarded.body.includes('keep=yes'), (forwarded.body.match(/cookie=[^\n<]*/) ?? ['(无)'])[0]);
 
 const noCookie = mirror ? await call(Number(mirror.port), { path: '/hello?x=1' }) : { status: 0, body: '' };
 check('回环透传：镜像不是无门槛的（没 cookie → 401）', noCookie.status === 401, `HTTP ${noCookie.status}`);
+
+// WebSocket（开发服务器的 HMR）：升级握手必须原样过去，Connection/Upgrade 不能被当跳头删掉
+// 这里用裸 socket 发握手：要验的正是线上的字节，而不是 Node 客户端自己的 upgrade 判定。
+const wsResult = mirror ? await new Promise((resolve) => {
+  let finished = false;
+  const done = (value) => {
+    if (finished) return;
+    finished = true;
+    try { socket.destroy(); } catch { /* 忽略 */ }
+    resolve(value);
+  };
+  const socket = net.connect(Number(mirror.port), '127.0.0.1', () => {
+    socket.write(
+      `GET /hmr HTTP/1.1\r\nHost: 127.0.0.1:${mirror.port}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n` +
+      `Cookie: ${loopAuthority}\r\n\r\n`,
+    );
+  });
+  let data = '';
+  socket.on('data', (chunk) => {
+    data += chunk;
+    if (data.includes('hello-from-target')) done({ status: Number(/^HTTP\/1\.1 (\d+)/.exec(data)?.[1] ?? 0), body: data });
+  });
+  socket.on('error', (err) => done({ status: 0, body: err.message }));
+  setTimeout(() => done({ status: Number(/^HTTP\/1\.1 (\d+)/.exec(data)?.[1] ?? 0), body: data || 'timeout' }), 3000);
+}) : { status: 0, body: '' };
+check('回环透传：WebSocket 升级也透传（HMR 不会断）', wsResult.status === 101 && wsResult.body.includes('hello-from-target'), `HTTP ${wsResult.status} ${String(wsResult.body).slice(0, 40)}`);
+await sleep(200); // 让镜像把下游关闭传导到目标那一侧，再收服务器
+
+// 令牌绑定对端地址：换一个地址就不认（链接泄露到别的设备也用不了）
+const tampered = (() => {
+  const parts = String(loopAuthority).replace(/^dsh-ra-loop=/, '').split('.');
+  parts[7] = Buffer.from('10.9.9.9').toString('hex');
+  return parts.join('.');
+})();
+const wrongPeer = mirror ? await call(Number(mirror.port), { path: `${mirror.pathname}?t=${encodeURIComponent(tampered)}&p=%2F` }) : { status: 0 };
+check('回环透传：令牌绑定对端地址（换个地址 403）', wrongPeer.status === 403, `HTTP ${wrongPeer.status}`);
+
+// 反斜杠不能让 302 变成跨站
+const backslash = await mint({ port: loopTargetPort, path: '/\\evil.example/x' });
+check('回环透传：带反斜杠的路径被拒（防 302 跨站）', backslash.status === 400, `HTTP ${backslash.status}`);
 
 // 令牌绑定端口：换一个镜像端口就该被拒
 const minted2 = await mint({ port: loopTarget2Port, path: '/' });
@@ -2585,12 +2640,205 @@ const allowedMint = await call(loopAllowPort, {
 });
 check('回环透传：白名单之外的端口 → 403', blockedMint.status === 403, `HTTP ${blockedMint.status}`);
 check('回环透传：白名单之内的端口照常', allowedMint.status === 200, `HTTP ${allowedMint.status}`);
+// 指向 DSH 自身的链接不需要镜像，所以也不该被白名单挡住
+const sameWithAllowlist = await call(loopAllowPort, {
+  method: 'POST',
+  path: '/__remote_access__/loop',
+  headers: { cookie: loopAllowCookie, 'content-type': 'application/json' },
+  body: JSON.stringify({ port: loopUpPort, path: '/' }),
+});
+let sameWithAllowlistJson = {};
+try { sameWithAllowlistJson = JSON.parse(sameWithAllowlist.body); } catch { /* 忽略 */ }
+check(
+  '回环透传：白名单之外、但指向 DSH 自己的链接仍走同源',
+  sameWithAllowlist.status === 200 && sameWithAllowlistJson.sameOrigin === true,
+  `HTTP ${sameWithAllowlist.status} ${sameWithAllowlist.body.slice(0, 80)}`,
+);
 disposeLoopAllow();
 await sleep(150);
-await new Promise((r) => loopTarget.close(r));
-await new Promise((r) => loopTarget2.close(r));
-await new Promise((r) => loopUp.close(r));
 
+// ---- 回归：review 里修掉的四个缺陷，各钉一条用例 ----
+
+/** 用裸 socket 发一次 WebSocket 握手，返回状态码与收到的前几百字节 */
+const rawUpgrade = (port, pathname, cookie, timeoutMs = 2500) => new Promise((resolve) => {
+  let finished = false;
+  const done = (value) => {
+    if (finished) return;
+    finished = true;
+    try { sock.destroy(); } catch { /* 忽略 */ }
+    resolve(value);
+  };
+  const sock = net.connect(Number(port), '127.0.0.1', () => {
+    sock.write(
+      `GET ${pathname} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n` +
+      `Cookie: ${cookie}\r\n\r\n`,
+    );
+  });
+  let data = '';
+  sock.on('data', (chunk) => {
+    data += chunk;
+    if (data.includes('\r\n\r\n')) done({ status: Number(/^HTTP\/1\.1 (\d+)/.exec(data)?.[1] ?? 0), body: data });
+  });
+  sock.on('error', (err) => done({ status: 0, body: err.message }));
+  setTimeout(() => done({ status: Number(/^HTTP\/1\.1 (\d+)/.exec(data)?.[1] ?? 0), body: data || 'timeout' }), timeoutMs);
+});
+
+/** 一次一连接（agent:false）：验「新建连接会不会被拒」时必须避开 keep-alive 复用 */
+const callOnce = (port, { method = 'GET', path: p = '/', headers = {}, body } = {}) =>
+  new Promise((resolve) => {
+    const req = http.request({ host: '127.0.0.1', port, method, path: p, headers, agent: false }, (res) => {
+      let d = '';
+      res.on('data', (c) => (d += c));
+      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: d }));
+    });
+    req.on('error', (e) => resolve({ status: 0, headers: {}, body: 'ERR ' + e.message }));
+    if (body !== undefined) req.write(body);
+    req.end();
+  });
+
+/** 起一个回环透传实例并完成一次「解锁 → 发牌 → 换 cookie」，返回镜像信息 */
+const openLoopMirror = async (config, targetPort) => {
+  const file = path.join(os.tmpdir(), `ra-loop-reg-${Date.now()}-${Math.random().toString(16).slice(2)}.txt`);
+  const dispose = apply(makeCtx(), { ...config, urlFile: file });
+  await sleep(450);
+  const entry = Number(URL_PORT.exec(fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '')?.[1] ?? 0);
+  if (!entry) return { dispose, mirror: null };
+  const unlock = await unlockO(entry, 'code=864209');
+  const gateCookie = String(unlock.headers['set-cookie'] ?? '').split(';')[0];
+  const minted = await call(entry, {
+    method: 'POST',
+    path: '/__remote_access__/loop',
+    headers: { cookie: gateCookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ port: targetPort, path: '/' }),
+  });
+  let json = {};
+  try { json = JSON.parse(minted.body); } catch { /* 下面会失败 */ }
+  if (!json.ok) return { dispose, mirror: null };
+  const url = new URL(json.url);
+  const handshake = await callOnce(Number(url.port), { path: url.pathname + url.search });
+  const loopCookie = String(handshake.headers['set-cookie'] ?? '').split(';')[0];
+  return { dispose, mirror: { entry, url, port: Number(url.port), cookie: loopCookie } };
+};
+
+const LOOP_BASE = {
+  allowCidrs: ['127.0.0.0/8'],
+  listen: ['127.0.0.1'],
+  port: 0,
+  upstream: `http://127.0.0.1:${loopUpPort}`,
+  accessCode: '864209',
+  loopbackLinks: true,
+};
+
+// 1) 空闲清理只看「真的没人用」：持续有请求的镜像不许被关掉
+process.env.RA_LOOP_SWEEP_MS = '100';
+process.env.RA_LOOP_IDLE_MS = '500';
+const idleCase = await openLoopMirror(LOOP_BASE, loopTargetPort);
+const idleOk = idleCase.mirror !== null;
+await sleep(300);
+const touchedOnce = idleOk ? await call(idleCase.mirror.port, { path: '/', headers: { cookie: idleCase.mirror.cookie } }) : { status: 0 };
+await sleep(300);
+const touchedTwice = idleOk ? await call(idleCase.mirror.port, { path: '/', headers: { cookie: idleCase.mirror.cookie } }) : { status: 0 };
+check(
+  '回环透传回归：持续使用的镜像不会被空闲清理关掉',
+  idleOk && touchedOnce.status === 200 && touchedTwice.status === 200,
+  `第一次 ${touchedOnce.status}，第二次 ${touchedTwice.status}`,
+);
+await sleep(900);
+const afterIdle = idleOk ? await call(idleCase.mirror.port, { path: '/', headers: { cookie: idleCase.mirror.cookie } }) : { status: 0 };
+check('回环透传回归：真的没人用之后才关掉', !idleOk || afterIdle.status === 0, `HTTP ${afterIdle.status}`);
+idleCase.dispose();
+delete process.env.RA_LOOP_SWEEP_MS;
+delete process.env.RA_LOOP_IDLE_MS;
+await sleep(150);
+
+// 2) 重挂监听后旧 cookie 失效：同一份 home（同一把密钥）、同一密码、同一目标端口
+const bootHome = fs.mkdtempSync(path.join(os.tmpdir(), 'ra-loop-boot-'));
+process.env.DSH_HOME = bootHome;
+const bootStatus = path.join(bootHome, 'status.txt');
+writeLocalConfigFile(path.join(bootHome, 'remote-access-config.json'), { ...LOOP_BASE, urlFile: bootStatus });
+const disposeBootA = indexModule.apply(makeCtx(), {});
+await sleep(450);
+const bootPortA = Number(URL_PORT.exec(fs.readFileSync(bootStatus, 'utf8'))?.[1] ?? 0);
+const bootUnlockA = await unlockO(bootPortA, 'code=864209');
+const bootGateA = String(bootUnlockA.headers['set-cookie'] ?? '').split(';')[0];
+const bootMintA = await call(bootPortA, {
+  method: 'POST',
+  path: '/__remote_access__/loop',
+  headers: { cookie: bootGateA, 'content-type': 'application/json' },
+  body: JSON.stringify({ port: loopTargetPort, path: '/' }),
+});
+let bootJsonA = {};
+try { bootJsonA = JSON.parse(bootMintA.body); } catch { /* 忽略 */ }
+const bootUrlA = (() => { try { return new URL(bootJsonA.url); } catch { return null; } })();
+const bootHandshakeA = bootUrlA ? await call(Number(bootUrlA.port), { path: bootUrlA.pathname + bootUrlA.search }) : { headers: {} };
+const bootCookieA = String(bootHandshakeA.headers['set-cookie'] ?? '').split(';')[0];
+disposeBootA();
+await sleep(200);
+
+const disposeBootB = indexModule.apply(makeCtx(), {});
+await sleep(450);
+const bootPortB = Number(URL_PORT.exec(fs.readFileSync(bootStatus, 'utf8'))?.[1] ?? 0);
+const bootUnlockB = await unlockO(bootPortB, 'code=864209');
+const bootGateB = String(bootUnlockB.headers['set-cookie'] ?? '').split(';')[0];
+const bootMintB = await call(bootPortB, {
+  method: 'POST',
+  path: '/__remote_access__/loop',
+  headers: { cookie: bootGateB, 'content-type': 'application/json' },
+  body: JSON.stringify({ port: loopTargetPort, path: '/' }),
+});
+let bootJsonB = {};
+try { bootJsonB = JSON.parse(bootMintB.body); } catch { /* 忽略 */ }
+const bootUrlB = (() => { try { return new URL(bootJsonB.url); } catch { return null; } })();
+const bootHandshakeB = bootUrlB ? await call(Number(bootUrlB.port), { path: bootUrlB.pathname + bootUrlB.search }) : { headers: {} };
+const staleCookie = bootUrlB ? await call(Number(bootUrlB.port), { path: '/', headers: { cookie: bootCookieA } }) : { status: 0 };
+check(
+  '回环透传回归：重挂监听后旧 cookie 失效（新实例不认上一次的）',
+  bootCookieA !== '' && staleCookie.status === 401,
+  `旧 cookie=${String(bootCookieA).slice(0, 18)}… → HTTP ${staleCookie.status}`,
+);
+disposeBootB();
+fs.rmSync(bootHome, { recursive: true, force: true });
+await sleep(150);
+
+// 3) allowWebSocket=false 在镜像上同样生效
+const noWsCase = await openLoopMirror({ ...LOOP_BASE, allowWebSocket: false }, loopTargetPort);
+const noWsUpgrade = noWsCase.mirror ? await rawUpgrade(noWsCase.mirror.port, '/hmr', noWsCase.mirror.cookie) : { status: 0, body: 'no mirror' };
+check(
+  '回环透传回归：allowWebSocket=false 时镜像也拒绝升级',
+  noWsCase.mirror !== null && noWsUpgrade.status !== 101,
+  `HTTP ${noWsUpgrade.status}`,
+);
+noWsCase.dispose();
+await sleep(150);
+
+// 4) 镜像也受 maxConnections 约束
+const capCase = await openLoopMirror({ ...LOOP_BASE, maxConnections: 1 }, loopTargetPort);
+let capSocket = null;
+if (capCase.mirror) {
+  capSocket = await new Promise((resolve) => {
+    const sock = net.connect(capCase.mirror.port, '127.0.0.1', () => resolve(sock));
+    sock.on('error', () => resolve(sock));
+  });
+  await sleep(150);
+}
+const overCap = capCase.mirror ? await callOnce(capCase.mirror.port, { path: '/', headers: { cookie: capCase.mirror.cookie } }) : { status: 200 };
+check(
+  '回环透传回归：镜像也受 maxConnections 约束',
+  capCase.mirror !== null && overCap.status === 0,
+  `HTTP ${overCap.status}`,
+);
+try { capSocket?.destroy(); } catch { /* 忽略 */ }
+capCase.dispose();
+await sleep(150);
+
+try { loopTarget.closeAllConnections?.(); } catch { /* 忽略 */ }
+try { loopTarget2.closeAllConnections?.(); } catch { /* 忽略 */ }
+try { loopUp.closeAllConnections?.(); } catch { /* 忽略 */ }
+// 关了就算数：这条用例已经跑完，别让一个残留的 keep-alive 套接字把整轮拖住
+const closed = [loopTarget, loopTarget2, loopUp].map((server) => new Promise((resolve) => {
+  try { server.close(() => resolve()); } catch { resolve(); }
+}));
+await Promise.race([Promise.all(closed), sleep(1500)]);
 for (const dir of [onlyHome, seedHome, badHome]) {
   try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* 忽略 */ }
 }
