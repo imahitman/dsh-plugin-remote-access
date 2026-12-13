@@ -514,8 +514,136 @@ clickOn('http://127.0.0.1:43189/session/abc');
 await sleep(60);
 check('回环链接：指向 DSH 自己的链接同源整页打开', navCalls.length === 1 && navCalls[0] === '/session/abc', JSON.stringify(navCalls));
 
+// ---------------------------------------------------------------- 场景七：手机上双指缩放预览
+//
+// 照片没有自己的缩放通道，靠把双指手势折算成 ctrl+wheel 交给文档预览；视频则直接改
+// transform。本机页面不挂（桌面端用触控板），也不许把普通单指滑动吃掉。
+const touchDom = installDom({ width: 412, coarse: true });
+if (typeof globalThis.Element !== 'function') globalThis.Element = class Element {};
+const wheelEvents = [];
+globalThis.WheelEvent = class WheelEvent {
+  constructor(type, init = {}) {
+    Object.assign(this, init);
+    this.type = type;
+    wheelEvents.push(this);
+  }
+};
+const touchHandlers = {};
+globalThis.document.addEventListener = (type, fn) => {
+  if (type.startsWith('touch')) touchHandlers[type] = fn;
+};
+globalThis.document.removeEventListener = (type) => { delete touchHandlers[type]; };
+const touchEvent = (target, points) => ({
+  target,
+  touches: points,
+  cancelable: true,
+  defaultPrevented: false,
+  preventDefault() { this.defaultPrevented = true; },
+});
+
+const scrollport = { dispatched: [], dispatchEvent(event) { this.dispatched.push(event); return true; } };
+const frame = { querySelector: (selector) => (String(selector).includes('document-zoom-scrollport') ? scrollport : null) };
+const makePhoto = ({ naturalWidth = 1200, naturalHeight = 800, width = 480, height = 320 } = {}) => {
+  const photo = Object.assign(new globalThis.Element(), {
+    naturalWidth,
+    naturalHeight,
+    closest: (selector) => {
+      if (selector === 'img') return photo;
+      if (String(selector).includes('document-zoom-frame')) return frame;
+      return null;
+    },
+    getBoundingClientRect: () => ({ width, height }),
+  });
+  return photo;
+};
+const photo = makePhoto();
+
+plugin.apply(makeCtx({ isLoopback: false }));
+await sleep(60);
+check('媒体缩放：平时不挂 touchmove（滚动快路径不被挡）', touchHandlers.touchmove === undefined);
+const pinchStart = touchEvent(photo, [{ clientX: 100, clientY: 100 }, { clientX: 200, clientY: 200 }]);
+touchHandlers.touchstart(pinchStart);
+check('媒体缩放：双指开始于照片时接管这一击', pinchStart.defaultPrevented === true && typeof touchHandlers.touchmove === 'function');
+const pinchMove = touchEvent(photo, [{ clientX: 80, clientY: 80 }, { clientX: 220, clientY: 220 }]);
+touchHandlers.touchmove(pinchMove);
+check(
+  '媒体缩放：照片的双指手势变成文档预览的一条 ctrl+wheel',
+  pinchMove.defaultPrevented === true && wheelEvents.length === 1 && wheelEvents[0].ctrlKey === true && wheelEvents[0].deltaY < 0,
+  JSON.stringify(wheelEvents[0] ?? null),
+);
+// 抬起一指 → 这一轮结束，touchmove 立刻摘掉，剩下那根手指不去动滚动
+touchHandlers.touchend({ target: photo, touches: [{ clientX: 220, clientY: 220 }] });
+check('媒体缩放：抬起一指就收手（touchmove 摘掉）', touchHandlers.touchmove === undefined);
+touchHandlers.touchend({ target: photo, touches: [] });
+
+// 双指里只有一根落在照片上也算（用户「大概按在照片上」）
+wheelEvents.length = 0;
+const offTarget = Object.assign(new globalThis.Element(), { closest: () => null });
+const nearMiss = touchEvent(offTarget, [{ clientX: 10, clientY: 10 }, { clientX: 200, clientY: 200 }]);
+nearMiss.touches[1].target = photo;
+touchHandlers.touchstart(nearMiss);
+check('媒体缩放：另一根手指落在留白也算', nearMiss.defaultPrevented === true);
+touchHandlers.touchend({ target: photo, touches: [] });
+
+// 小图标不是照片：原始尺寸 24 px（哪怕外面套着预览框）
+wheelEvents.length = 0;
+const icon = makePhoto({ naturalWidth: 24, naturalHeight: 24, width: 24, height: 24 });
+const iconPinch = touchEvent(icon, [{ clientX: 10, clientY: 10 }, { clientX: 40, clientY: 40 }]);
+touchHandlers.touchstart(iconPinch);
+check('媒体缩放：小图标不接管', iconPinch.defaultPrevented === false && wheelEvents.length === 0);
+
+// 视频：双指放大写到 transform；锚点按元素本地坐标算（页签条让元素不在 (0,0)）
+const videoStyle = {};
+const video = Object.assign(new globalThis.Element(), {
+  currentSrc: 'a.mp4',
+  offsetWidth: 400,
+  offsetHeight: 300,
+  style: videoStyle,
+  closest: (selector) => (selector === 'video' ? video : null),
+  getBoundingClientRect: () => ({ left: 100, top: 50, width: 400, height: 300 }),
+  getAttribute: () => null,
+});
+const videoStart = touchEvent(video, [{ clientX: 200, clientY: 150 }, { clientX: 400, clientY: 250 }]);
+touchHandlers.touchstart(videoStart);
+const videoMove = touchEvent(video, [{ clientX: 200, clientY: 150 }, { clientX: 500, clientY: 250 }]);
+touchHandlers.touchmove(videoMove);
+// 起始中心 (300,200)，起始距离 √(200²+100²)=223.6；移动到 (350,200)，距离 316.2 → 1.414 倍
+// ox=100, oy=50, anchorX=300-100=200, anchorY=200-50=150
+// x = 350-100-1.414×200 = -32.8；y = 200-50-1.414×150 = -62.1
+const transform = String(videoStyle.transform ?? '');
+const parts = /translate\((-?[\d.]+)px, (-?[\d.]+)px\) scale\(([\d.]+)\)/.exec(transform);
+check(
+  '媒体缩放：视频放大按元素坐标锚定（不随页签条漂移）',
+  parts !== null
+    && Math.abs(Number(parts[1]) + 32.8) < 1.5
+    && Math.abs(Number(parts[2]) + 62.1) < 1.5
+    && Math.abs(Number(parts[3]) - 1.414) < 0.01,
+  transform,
+);
+touchHandlers.touchend({ target: video, touches: [] });
+
+// 换文件（同一个 <video> 被复用）：上一份的缩放不跟过来
+video.currentSrc = 'b.mp4';
+const videoStart2 = touchEvent(video, [{ clientX: 200, clientY: 150 }, { clientX: 300, clientY: 150 }]);
+touchHandlers.touchstart(videoStart2);
+const videoMove2 = touchEvent(video, [{ clientX: 200, clientY: 150 }, { clientX: 350, clientY: 150 }]);
+touchHandlers.touchmove(videoMove2);
+const scale2 = Number(/scale\(([\d.]+)\)/.exec(String(videoStyle.transform))?.[1] ?? 0);
+check('媒体缩放：换一个视频后从 1 倍重新开始', Math.abs(scale2 - 1.5) < 0.01, String(videoStyle.transform));
+touchHandlers.touchend({ target: video, touches: [] });
+
+// 本机页面：不挂触摸监听
+installDom({ width: 412, coarse: true });
+const localTouchHandlers = {};
+globalThis.document.addEventListener = (type, fn) => { if (type.startsWith('touch')) localTouchHandlers[type] = fn; };
+plugin.apply(makeCtx({ isLoopback: true }));
+await sleep(40);
+check('媒体缩放：本机页面不接管触摸', Object.keys(localTouchHandlers).length === 0);
+
+
 globalThis.window.fetch = originalFetch;
 delete globalThis.Element;
+delete globalThis.WheelEvent;
 
 delete globalThis.document;
 delete globalThis.MutationObserver;

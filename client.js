@@ -33,7 +33,7 @@ window.__ModuleLoader__.load({
      * 表现成「这个功能根本不存在」。所以设置页底部把「本页客户端版本」与
      * 「电脑那边的通知接口在不在」一起写出来 —— 这两句话能省掉一整轮排查。
      */
-    const CLIENT_VERSION = '1.6.0';
+    const CLIENT_VERSION = '1.7.0';
 
     // The computer edits everything; a phone page may change appearance, cache and
     // notification preferences only. The host enforces the same split, so hiding these rows
@@ -1997,6 +1997,217 @@ html[data-ra-layout="phone"] [class*="_4AI11G_label"] {
     }
 
     /**
+     * 手机上双指缩放预览里的照片和视频。
+     *
+     * 照片在文档预览里本来就有缩放（桌面端是 ctrl+滚轮，`ZoomViewport` 只认这个），所以
+     * 这里把双指手势折算成一条 `ctrl+wheel` 事件派给它的滚动区 —— 复用 DSH 自己的锚点、
+     * 上下限和「按页签记住缩放」，不另造一套变换。视频在媒体预览里是原生 `<video>`，
+     * 没有缩放通道，就用 transform 直接放大（最多 3 倍，两指拖动平移；原生控件跟着画面一起
+     * 缩放，缩回 1 倍就复原）。单指不接管：视频控件条的拖动仍是原生行为。
+     *
+     * 只在远程页面挂：本机页面用触控板/鼠标，行为保持不变。
+     */
+    function startMediaZoom(ctx) {
+      if (typeof document === 'undefined' || typeof window === 'undefined') return () => {};
+      try {
+        if (ctx?.remote?.$host?.isLoopback !== false) return () => {};
+      } catch { return () => {}; }
+      if (typeof Element === 'undefined' || typeof WheelEvent !== 'function') return () => {};
+
+      const clamp = (value, lo, hi) => Math.min(hi, Math.max(lo, value));
+      const distance = (a, b) => Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+      const midpoint = (a, b) => ({ x: (a.clientX + b.clientX) / 2, y: (a.clientY + b.clientY) / 2 });
+      const VIDEO_MAX = 3;
+
+      /**
+       * 预览里的照片。看**原始尺寸**，不看渲染后的框：一张全景图按 fit-width 在手机上可能
+       * 只有 30 px 高，但它是照片；头像是 `img` 但原始尺寸也小。
+       */
+      const photoOf = (node) => {
+        const image = node.closest('img');
+        if (image === null) return null;
+        const frame = image.closest('[data-document-zoom-frame]');
+        const scrollport = frame === null ? null : frame.querySelector('[data-document-zoom-scrollport]');
+        if (scrollport === null) return null;
+        const rect = image.getBoundingClientRect();
+        const width = image.naturalWidth || rect.width;
+        const height = image.naturalHeight || rect.height;
+        if (width < 96 && height < 96) return null;
+        return { kind: 'photo', scrollport };
+      };
+
+      /** 媒体预览里的视频 */
+      const videoOf = (node) => {
+        const video = node.closest('video');
+        return video === null ? null : { kind: 'video', element: video };
+      };
+
+      const mediaOf = (node) => (node instanceof Element ? photoOf(node) ?? videoOf(node) : null);
+
+      /**
+       * 双指里只有一根落在媒体上也算：用户「大概按在照片上」时另一根常常落进留白。
+       * 依次看每根手指的落点，不是一个就放弃。
+       */
+      const mediaNear = (touches) => {
+        const first = touches[0];
+        const direct = first === undefined ? null : mediaOf(first.target);
+        if (direct !== null) return direct;
+        for (const touch of touches) {
+          const media = mediaOf(touch.target);
+          if (media !== null) return media;
+        }
+        return null;
+      };
+
+      /** 照片：把缩放折算成一条 ctrl+wheel，交给 `ZoomViewport` 自己处理 */
+      const wheelZoom = (scrollport, deltaY, x, y) => {
+        if (deltaY === 0) return;
+        scrollport.dispatchEvent(new WheelEvent('wheel', {
+          ctrlKey: true,
+          deltaY,
+          deltaMode: 0,
+          clientX: x,
+          clientY: y,
+          bubbles: true,
+          cancelable: true,
+        }));
+      };
+
+      /** 视频：元素自身的变换，按元素布局尺寸夹住平移范围 */
+      const transforms = new WeakMap();
+      const applyVideo = (video, state) => {
+        video.style.transformOrigin = '0 0';
+        video.style.transform = state.scale === 1
+          ? ''
+          : `translate(${state.x}px, ${state.y}px) scale(${state.scale})`;
+      };
+      const clampVideo = (video, state) => {
+        const width = video.offsetWidth || 1;
+        const height = video.offsetHeight || 1;
+        state.x = clamp(state.x, width * (1 - state.scale), 0);
+        state.y = clamp(state.y, height * (1 - state.scale), 0);
+        return state;
+      };
+      const resetVideo = (video) => {
+        transforms.delete(video);
+        applyVideo(video, { scale: 1, x: 0, y: 0 });
+      };
+      /** 同一个 `<video>` 在换文件时会被复用：状态按 `src` 记，换了就从头开始 */
+      const srcOf = (video) => video.currentSrc || video.getAttribute('src') || '';
+
+      let gesture = null;
+      let moveAttached = false;
+
+      const onTouchMove = (event) => {
+        if (gesture === null) return;
+        // 双指中抬起一指：这一轮结束，剩下那根不去当平移（视频控件条要留给原生）
+        if (event.touches.length < 2) {
+          gesture = null;
+          detachMove();
+          return;
+        }
+        if (event.cancelable) event.preventDefault();
+        const [a, b] = event.touches;
+        const now = distance(a, b);
+
+        if (gesture.kind === 'photo') {
+          if (gesture.last > 0 && now > 0) {
+            const deltaY = clamp(-100 * Math.log(now / gesture.last), -40, 40);
+            // 只把**实际生效**的比例记进 last：一次事件最多 e^0.4 倍，快速捏合时剩下的
+            // 差额留到下一次事件里补，不丢。
+            gesture.last = gesture.last * Math.exp(-deltaY * 0.01);
+            const center = midpoint(a, b);
+            wheelZoom(gesture.scrollport, deltaY, center.x, center.y);
+          }
+          return;
+        }
+
+        const scale = clamp(gesture.startScale * (now / gesture.start), 1, VIDEO_MAX);
+        const center = midpoint(a, b);
+        const ratio = scale / gesture.startScale;
+        // 锚点用元素本地坐标：屏幕坐标要减去元素盒子的布局原点（ox/oy），否则画面会随着
+        // 捏合方向漂走（视频上方还有页签条，偏移能有几十像素）。
+        const state = {
+          scale,
+          x: center.x - gesture.ox - ratio * gesture.anchorX,
+          y: center.y - gesture.oy - ratio * gesture.anchorY,
+          src: gesture.src,
+        };
+        clampVideo(gesture.element, state);
+        transforms.set(gesture.element, state);
+        applyVideo(gesture.element, state);
+      };
+
+      const attachMove = () => {
+        if (moveAttached) return;
+        moveAttached = true;
+        document.addEventListener('touchmove', onTouchMove, { passive: false });
+      };
+      const detachMove = () => {
+        if (!moveAttached) return;
+        moveAttached = false;
+        try { document.removeEventListener('touchmove', onTouchMove, { passive: false }); } catch { /* 忽略 */ }
+      };
+
+      const onTouchStart = (event) => {
+        if (gesture !== null) return;
+        if (event.touches.length !== 2) return;
+        const media = mediaNear(event.touches) ?? mediaOf(event.target);
+        if (media === null) return;
+        // 这一击归我们：否则浏览器会去缩整页
+        if (event.cancelable) event.preventDefault();
+        const [a, b] = event.touches;
+        if (media.kind === 'photo') {
+          gesture = { kind: 'photo', scrollport: media.scrollport, last: distance(a, b) };
+          attachMove();
+          return;
+        }
+        const video = media.element;
+        const src = srcOf(video);
+        let known = transforms.get(video);
+        if (known === undefined || known.src !== src) known = { scale: 1, x: 0, y: 0, src };
+        const rect = video.getBoundingClientRect();
+        const center = midpoint(a, b);
+        gesture = {
+          kind: 'video',
+          element: video,
+          src,
+          start: distance(a, b) || 1,
+          startScale: known.scale,
+          startX: known.x,
+          startY: known.y,
+          // 元素盒子的布局原点 = 当前 rect 减去自己写进去的平移
+          ox: rect.left - known.x,
+          oy: rect.top - known.y,
+          anchorX: center.x - (rect.left - known.x) - known.x,
+          anchorY: center.y - (rect.top - known.y) - known.y,
+        };
+        attachMove();
+      };
+
+      const onTouchEnd = (event) => {
+        if (gesture === null) return;
+        if (event.touches.length >= 2) return;
+        if (gesture.kind === 'video') {
+          const state = transforms.get(gesture.element);
+          if (state !== undefined && state.scale < 1.02) resetVideo(gesture.element);
+        }
+        gesture = null;
+        detachMove();
+      };
+
+      document.addEventListener('touchstart', onTouchStart, { passive: false });
+      document.addEventListener('touchend', onTouchEnd);
+      document.addEventListener('touchcancel', onTouchEnd);
+      return () => {
+        detachMove();
+        try { document.removeEventListener('touchstart', onTouchStart, { passive: false }); } catch { /* 忽略 */ }
+        try { document.removeEventListener('touchend', onTouchEnd); } catch { /* 忽略 */ }
+        try { document.removeEventListener('touchcancel', onTouchEnd); } catch { /* 忽略 */ }
+      };
+    }
+
+    /**
      * 「新会话默认权限」小胶囊。
      *
      * DSH 自己的权限选择器只在**已经有会话投影**时出现，所以新建会话时选不了写权限
@@ -2509,9 +2720,11 @@ html[data-ra-layout="phone"] [class*="_4AI11G_label"] {
         const stopStats = startStatsButton(ctx);
         // 远程页面上的 127.0.0.1 链接：交给宿主的镜像入口打开
         const stopLoopLinks = startLoopbackLinks(ctx);
+        // 手机上的双指缩放：预览里的照片与视频
+        const stopMediaZoom = startMediaZoom(ctx);
         try {
           if (typeof ctx.effect === 'function') ctx.effect(() => stopLayout);
-          if (typeof ctx.effect === 'function') ctx.effect(() => () => { stopLayout(); stopUi(); stopPresence(); stopChip(); stopStats(); stopLoopLinks(); });
+          if (typeof ctx.effect === 'function') ctx.effect(() => () => { stopLayout(); stopUi(); stopPresence(); stopChip(); stopStats(); stopLoopLinks(); stopMediaZoom(); });
         } catch { /* 忽略 */ }
 
         function Panel() {
