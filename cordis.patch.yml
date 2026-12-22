@@ -1,34 +1,25 @@
-# dsh-plugin-remote-access 的 bundle patch。
+# Bundle patch for dsh-plugin-remote-access.
 #
-# 1) 插入本插件的 Host 行。
-#    **注意：这一行不带 config。** 本插件的配置只存在每个 Windows 用户自己的
-#    `$DSH_HOME/remote-access-config.json` 里；插件不读也不写 profile 的
-#    `cordis.patch.yml`，设置页通过 `/__remote_access__/config` 端点读写那份 JSON。
-#    首次启动会按代码里的默认值建文件（允许网段默认 100.64.0.0/10，upstream=auto）。
-# 2) 把目录选择器固定成「应用内浏览」：远程客户端（手机）用不了原生选目录器 ——
-#    dsh-host-directory-picker-native 是在**宿主屏幕上**弹系统对话框，手机那边只会一直等；
-#    dsh-host-directory-picker-auto 判定「回环绑定 + 有显示会话」就会挑中 native。
-#    0.2.1 的 auto 多了「配置允许远程 authority 时挑 browse」这条（--trusted-host/非回环绑定），
-#    但本插件是把 Host/Origin 改写成回环再转发，auto 看到的仍是回环绑定，照样会挑 native。
-#    所以这里继续关掉 auto，改挂 browse 后端 + 它的浏览器表面
-#    （自动选目录器在运行时挂的也是这两个条目）。
+# Insert the Host row only. Configuration is stored in each Windows user's
+# $DSH_HOME/remote-access-config.json; this patch does not read or write it.
 #
-# 注意两件事，改这个文件时别踩：
-#   * 非 insert 补丁里的 `name` 是**守卫**不是赋值：与现有行不一致会被静默跳过
-#     （applyEntryPatches: `if (name && name !== target.name) { warn(...); continue }`）。
-#   * 关掉 auto 与 insert browse 必须成对：同时挂 auto 和某个后端会「重复注册
-#     ctx.directoryPicker / single slot 里重复 client 流程」而启动报错。
-#     想换回系统对话框：删掉下面 disabled 的那一段和 directory-picker-browse / ui-directory-picker-browse 两行。
-- id: directory-picker
-  name: '@deepseek-ai/dsh-host-directory-picker-auto'
-  disabled: true
+# DSH 0.3 owns the directory-picker interaction through its adaptive
+# directory-picker row. Do not disable that row or add a concrete backend:
+# the browser surfaces are always registered now, and a second backend fails
+# activation with a duplicate directoryPicker service.
+#
+# DSH picks the native chooser on an unattended loopback host. That chooser
+# opens on the PC display, so it cannot be used from the phone. A trusted
+# non-loopback authority makes the adaptive picker choose the in-app browser
+# dialog for every page; this is the same dialog the old explicit browse
+# backend served. Update the address if this machine's Tailscale IP changes.
 - insert:
-    - id: directory-picker-browse
-      name: '@deepseek-ai/dsh-host-directory-picker-browse'
-    - id: ui-directory-picker-browse
-      name: '@deepseek-ai/dsh-client-ui-directory-picker-browse'
-    # 不能叫 remote-access：0.2.1 的官方 @deepseek-ai/dsh-api-remote-access 行
-    # 已经占用了这个 loader id，重名会让官方的 remoteAccess 服务不挂载，
-    # 桌面壳启动时 settings/describe 失败。
     - id: remote-access-cidr
       name: 'dsh-plugin-remote-access'
+
+- id: connection
+  name: '@deepseek-ai/dsh-client-connection'
+  inject: [webStartup]
+  config:
+    trustedHosts:
+      - '100.119.144.14'

@@ -348,6 +348,22 @@ applyWithLayout({ isLoopback: false, remoteLayout: 'phone' });
 await sleep(100);
 check('远程页面：配置 phone 时无视宽度', forcedDom.html.getAttribute('data-ra-layout') === 'phone', String(forcedDom.html.getAttribute('data-ra-layout')));
 check('远程页面：注入手机布局样式表', forcedDom.styles.length === 1 && forcedDom.styles[0].textContent.includes('data-ra-settings-panel'), `${forcedDom.styles.length} 个`);
+const phoneSheet = (forcedDom.styles[0]?.textContent ?? '').replace(/\/\*[\s\S]*?\*\//g, '').replace(/\s+/g, ' ');
+check(
+  '手机布局：DSH 0.3 收起的抽屉不在左侧留 48px 空列',
+  phoneSheet.includes('html[data-ra-layout="phone"]:not([data-ra-drawer]) [data-ra-frame][data-sidebar-drawer="true"] { grid-template-columns: 0px minmax(0px, 1fr) 0px !important; }'),
+  'missing zero-column rule for data-sidebar-drawer',
+);
+check(
+  '手机布局：图标栏版本的 48px 回退只用于非抽屉收起态',
+  phoneSheet.includes('html[data-ra-layout="phone"]:not([data-ra-drawer]) [data-ra-frame]:not([data-sidebar-drawer="true"]) { grid-template-columns: 48px minmax(0px, 1fr) 0px !important; }'),
+  'missing 48px icon-rail fallback',
+);
+check(
+  '手机布局：DSH 自带 opener 在场时隐藏 QoL 重复汉堡',
+  phoneSheet.includes('html[data-ra-layout="phone"]:has([data-sidebar-opener]) .astb-sidebar-toggle { visibility: hidden; }'),
+  'missing duplicate-opener rule',
+);
 
 const deskDom = installDom({ width: 390, coarse: true });
 applyWithLayout({ isLoopback: false, remoteLayout: 'desktop' });

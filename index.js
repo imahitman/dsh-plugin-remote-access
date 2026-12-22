@@ -2662,24 +2662,47 @@ function connectionOf(ctx) {
   }
 }
 
-/** 从 connection 服务铸一张票，返回 token 本身（补票要用；拿不到就返回 null） */
-function mintTicket(ctx, up, note) {
+/** Mint the current DSH launch token; null when neither auth API can provide one. */
+function mintTicket(ctx, up, note, { quiet = false } = {}) {
+  const warn = quiet ? () => {} : note;
+  const base = `${up.protocol ?? 'http:'}//${up.host}:${up.port}`;
   const conn = connectionOf(ctx);
   const fn = conn?.authenticatedUrl;
-  if (typeof fn !== 'function') {
-    note('warn', 'Cannot get connection.authenticatedUrl (cannot mint ticketed URLs or re-ticket requests after unlock)');
-    return null;
+  if (typeof fn === 'function') {
+    try {
+      const tokenized = fn.call(conn, base);
+      if (typeof tokenized === 'string') {
+        const m = /[?&]token=([^&\s]+)/.exec(tokenized);
+        if (m) return decodeURIComponent(m[1]);
+        warn('warn', 'authenticatedUrl did not include a token parameter');
+      }
+    } catch (err) {
+      warn('warn', `authenticatedUrl call failed: ${err?.message}`);
+    }
   }
+
+  // DSH 0.2.2+ removed connection.authenticatedUrl. The Token provider now
+  // contributes its signed launch URL through webserver/entry-url. Ask for it
+  // on demand so a live plugin reload still gets the current token.
   try {
-    const tokenized = fn.call(conn, `${up.protocol ?? 'http:'}//${up.host}:${up.port}`);
-    if (typeof tokenized === 'string') {
-      const m = /[?&]token=([^&\s]+)/.exec(tokenized);
-      if (m) return decodeURIComponent(m[1]);
-      note('warn', 'authenticatedUrl did not include a token parameter');
+    const entries = [];
+    let webServer;
+    try {
+      webServer = typeof ctx?.get === 'function' ? ctx.get('webServer') : ctx?.webServer;
+    } catch { /* the emit below still has the plugin context as its target */ }
+    if (typeof ctx?.emit === 'function') {
+      ctx.emit(webServer ?? ctx, 'webserver/entry-url', base, entries);
+      for (const entry of entries) {
+        const url = typeof entry?.url === 'string' ? entry.url : '';
+        const m = /[?&]token=([^&\s]+)/.exec(url);
+        if (m) return decodeURIComponent(m[1]);
+      }
+      warn('warn', 'webserver/entry-url returned no signed launch URL');
     }
   } catch (err) {
-    note('warn', `authenticatedUrl call failed: ${err?.message}`);
+    warn('warn', `webserver/entry-url call failed: ${err?.message}`);
   }
+  warn('warn', 'Cannot mint a ticket (cannot create ticketed URLs or re-ticket requests after unlock)');
   return null;
 }
 
@@ -2891,8 +2914,8 @@ async function verifyUpstream(up, note, attempts = 8, intervalMs = 2000) {
 
 // ---------------------------------------------------------------- 入口
 
-/** Connection 服务（authenticatedUrl 来自它）；不声明 inject 会抛 without inject */
-export const inject = ['connection'];
+/** Connection supplies the legacy ticket API; webServer is required to find and proxy the GUI. */
+export const inject = ['connection', 'webServer'];
 
 export function apply(ctx) {
   // ---------------------------------------------------------------- 唯一配置源：本用户 JSON
@@ -3126,6 +3149,74 @@ export function apply(ctx) {
     }
     flush();
   };
+
+  let ticketRetryTimer = null;
+  let ticketRetryCount = 0;
+
+  /** Adopt the launch token and turn already-published bare URLs into ticketed URLs. */
+  function adoptTicket(next) {
+    if (!next || next === ticket) return;
+    ticket = next;
+    let changed = false;
+    urls = urls.map((u) => {
+      const [pathPart, queryPart = ''] = String(u).split('?');
+      const kept = queryPart.split('&').filter((pair) => pair !== '' && !/^token=/i.test(pair));
+      kept.push(`token=${encodeURIComponent(next)}`);
+      const updated = `${pathPart}?${kept.join('&')}`;
+      if (updated !== u) changed = true;
+      return updated;
+    });
+    if (changed) {
+      note('info', 'Launch ticket received; ticketed URLs are ready');
+      flushNow();
+    }
+  }
+
+  // DSH 0.3 has no connection.authenticatedUrl. The Token provider registers
+  // its signed-URL listener while the loader is still starting, so the first
+  // query can race it. Retry briefly instead of publishing a ticketless URL.
+  function scheduleTicketRetry() {
+    if (closed || ticket || ticketRetryTimer || ticketRetryCount >= 25) return;
+    ticketRetryTimer = setTimeout(() => {
+      ticketRetryTimer = null;
+      ticketRetryCount += 1;
+      if (closed || ticket) return;
+      const up = currentUp;
+      if (!up) {
+        scheduleTicketRetry();
+        return;
+      }
+      const token = mintTicket(ctx, up, note, { quiet: true });
+      if (token) {
+        adoptTicket(token);
+        return;
+      }
+      if (ticketRetryCount >= 25) {
+        note('warn', 'Cannot mint a ticket (cannot create ticketed URLs or re-ticket requests after unlock)');
+        return;
+      }
+      scheduleTicketRetry();
+    }, 200);
+    try { ticketRetryTimer.unref?.(); } catch { /* 忽略 */ }
+  }
+
+  // Also catch a late announcement from the Token provider or WebApp.
+  if (typeof ctx?.on === 'function') {
+    ctx.on('webserver/entry-url', (_baseUrl, entries) => {
+      try {
+        for (const entry of Array.isArray(entries) ? entries : []) {
+          const m = /[?&]token=([^&\s]+)/.exec(typeof entry?.url === 'string' ? entry.url : '');
+          if (!m) continue;
+          const next = decodeURIComponent(m[1]);
+          if (!next) continue;
+          adoptTicket(next);
+          return;
+        }
+      } catch (err) {
+        note('warn', `Failed to capture the launch ticket from webserver/entry-url: ${err?.message}`);
+      }
+    });
+  }
 
   note('info', `apply started; DSH_HOME=${process.env.DSH_HOME ?? '(not set)'} DSH_PROFILE=${process.env.DSH_PROFILE ?? '(not set)'}`);
   for (const [level, msg] of bootNotes) note(level, msg);
@@ -4256,6 +4347,11 @@ export function apply(ctx) {
 
   function start() {
     stopServers();
+    if (ticketRetryTimer) {
+      clearTimeout(ticketRetryTimer);
+      ticketRetryTimer = null;
+    }
+    ticketRetryCount = 0;
     // 每次重挂都由一次明确的 start() 驱动（开机、改配置、重试成功）：诊断信息重新说一遍。
     addressMissLogged = false;
     // Mirror cookies die with the listener that minted them (the mirrors do too).
@@ -4276,7 +4372,8 @@ export function apply(ctx) {
     note('info', `Upstream is ${up.host}:${up.port}`);
     void verifyUpstream(up, note);
 
-    ticket = mintTicket(ctx, up, note);
+    const mintedTicket = mintTicket(ctx, up, note, { quiet: true });
+    if (mintedTicket) ticket = mintedTicket;
     cookieSecret = loadSecret(cfg);
     refreshBans(true);
     if (cfg.accessCode) {
@@ -4285,6 +4382,10 @@ export function apply(ctx) {
     if (bans.size) note('warn', `Currently ${bans.size} banned addresses: ${[...bans].join(', ')}`);
 
     currentUp = up;
+    if (!ticket) {
+      note('info', 'Launch ticket not ready yet; retrying for a few seconds');
+      scheduleTicketRetry();
+    }
     currentAddrs = cfg.listen === 'auto' ? localAddrsIn(cfg.allowCidrs) : cfg.listen;
     if (currentAddrs.length === 0) {
       if (!addressMissLogged) {
@@ -4309,6 +4410,10 @@ export function apply(ctx) {
     if (statusFlushTimer) {
       clearTimeout(statusFlushTimer);
       statusFlushTimer = null;
+    }
+    if (ticketRetryTimer) {
+      clearTimeout(ticketRetryTimer);
+      ticketRetryTimer = null;
     }
     // No final status write: the file describes a listener, and this one is gone. Writing
     // "not generated yet" here would erase the URL of another instance that is still up.

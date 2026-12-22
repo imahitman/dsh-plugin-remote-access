@@ -33,7 +33,7 @@ window.__ModuleLoader__.load({
      * 表现成「这个功能根本不存在」。所以设置页底部把「本页客户端版本」与
      * 「电脑那边的通知接口在不在」一起写出来 —— 这两句话能省掉一整轮排查。
      */
-    const CLIENT_VERSION = '1.7.0';
+    const CLIENT_VERSION = '1.7.1';
 
     // The computer edits everything; a phone page may change appearance, cache and
     // notification preferences only. The host enforces the same split, so hiding these rows
@@ -410,9 +410,21 @@ html[data-ra-layout="phone"] [data-sidebar-right-panel] { z-index: 65 !important
    观感那件事现在不再由我插手：不碰壁纸引擎的任何外观开关 —— 原先我强行打开它的「侧栏液态玻璃」正是「左侧透明」的来源，
    壁纸插件不在时就用 DSH 的默认表面 —— 宁可少一点好看，也不能让页面画不出来。 */
 
-/* 收起的图标栏在手机上再窄一点（56 → 48）：省下的横向像素全给正文 */
-html[data-ra-layout="phone"]:not([data-ra-drawer]) [data-ra-frame] { /*strong*/
+/* DSH 0.3 collapses the sidebar into a hidden off-canvas drawer and draws its own
+   opener at the leading edge. Reserving the old 48px icon-rail column only adds an
+   empty gutter to the left of the chat, so let the center column use the full width. */
+html[data-ra-layout="phone"]:not([data-ra-drawer]) [data-ra-frame][data-sidebar-drawer="true"] { /*strong*/
+  grid-template-columns: 0px minmax(0px, 1fr) 0px !important;
+}
+/* Older DSH versions collapse to an icon rail. Keep it visible on phones, only narrower. */
+html[data-ra-layout="phone"]:not([data-ra-drawer]) [data-ra-frame]:not([data-sidebar-drawer="true"]) { /*strong*/
   grid-template-columns: 48px minmax(0px, 1fr) 0px !important;
+}
+/* dsh-qol also injects a hamburger (.astb-sidebar-toggle). Now that the gutter
+   is gone it overlaps DSH's canonical opener at the top-left. Keep the QoL
+   button only where DSH's opener is not mounted; there it is the only way in. */
+html[data-ra-layout="phone"]:has([data-sidebar-opener]) .astb-sidebar-toggle {
+  visibility: hidden;
 }
 /* 「分栏」在 390px 上没有意义，「退出全屏」更是不可能（宽度决定它必须全屏）。
    由脚本按 aria-label 精确打上这个标记再隐藏，避免拿类名去猜。 */
