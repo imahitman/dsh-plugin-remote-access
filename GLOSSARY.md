@@ -45,10 +45,11 @@ The preset in force for the current session. `/permission` changes it; Auto is a
 here, never as a default.
 _Avoid_: current permission, session mode
 
-**Compact toolbar**:
-The composer row state where the model and permission controls collapse to icons beside the
-attach button.
-_Avoid_: icon row, collapsed toolbar
+**Single-row composer**:
+The remote composer layout shared by phone and desktop remote pages: `+` at the far left,
+the message input in the centre, and send at the far right. Permission and model pickers live
+in the native `+` list rather than beside the input.
+_Avoid_: compact toolbar, icon row, collapsed toolbar
 
 **Permission affordance**:
 A control that shows or changes permission. Exactly one may be visible per context.

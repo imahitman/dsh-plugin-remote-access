@@ -159,6 +159,11 @@ The APK in this fork is built locally from `android/`, not the upstream release.
 
 ## Default permission chip (fork addition)
 
+> **2026-12-22:** the remote composer now hides this inline chip (and the stock model and
+> permission triggers) on both phone and remote desktop layouts. The same pickers are reached
+> from the native `+` list's **Permission** and **Model** entries. The endpoint and host-side
+> permission logic below are unchanged.
+
 DSH renders its permission picker only when a session projection exists, so a brand-new
 session cannot choose write access. The fork adds a `Permissions: …` chip in the composer:
 
@@ -171,6 +176,31 @@ session cannot choose write access. The fork adds a `Permissions: …` chip in t
   namespace is absent (`ctx.remote.settings` undefined).
 - Verified on the Android 36 emulator: menu shows Read-only / Workspace write / Full access /
   Auto, choosing one changes the chip and the Host's `permission.defaultPreset`.
+
+## Remote composer and phone chrome (2026-12-22)
+
+- `REMOTE_CSS` in `client.js` is the shared remote-phone + remote-desktop chrome. Its selectors
+  are scoped to `html[data-ra-layout]`; local pages never get that attribute or the style tag.
+  It turns the composer into one grid row (`+` left, input centre, send right) by making the
+  native `.row` wrapper `display: contents`.
+- The inline permission/model slots are hidden only to move their entry points: DSH's own `+`
+  listbox already contains **Permission** and **Model**, and those open the official pickers.
+  Both were exercised on phone and desktop; no settings were changed.
+- Keep `REMOTE_CSS` **before** `phoneCss(...)` in the style tag's text. The conservative
+  `phoneCss` split can end in an incomplete `@media` block on desktop; rules appended after it
+  are swallowed by the CSS parser. `tools/check-phone-css-scope.mjs` now validates both
+  `PHONE_CSS` (phone-scoped) and `REMOTE_CSS` (remote-wide) templates.
+- Phone-only additions in `PHONE_CSS`: single-line header controls moved into the task-progress
+  row and hidden while a native picker overlaps; message action rows hidden with long-press
+  action sheet + swipe-left timestamp; 44px invisible hit areas on `+`/send; short localized
+  phone placeholder; phone draft cap `min(6em, 24dvh)`.
+- `syncRemoteChrome()` runs on both remote layouts (desktop sync is now scheduled too) to update
+  the `+` accessible name and the phone-only short placeholder. `syncOverlayChrome()` toggles
+  `data-ra-overlay-open` for visible native dialogs/listboxes/menus.
+- Evidence for the change lives in the workspace at
+  `.scratch/remote-access-messenger-composer/` (four required cells, picker routes, gestures,
+  320px and `review-fixes.md`). Mobile evidence is Playwright Chrome at 412×845 touch because
+  the Android emulator was not available.
 
 ## Back gesture verification
 
@@ -197,7 +227,7 @@ C:\Workspace\deepseek-harness\tmp\gradle-8.13\bin\gradle.bat -p android assemble
 
 ```
 node tools/test-remote-access.mjs   # 267 checks
-node tools/test-client.mjs          # 42 checks
+node tools/test-client.mjs          # 66 checks
 node tools/check-config-schema.mjs  # 14 checks
 node tools/check-dsh-compat.mjs     # needs an unpacked DSH runtime
 ```

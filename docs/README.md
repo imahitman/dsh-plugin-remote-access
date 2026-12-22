@@ -8,7 +8,7 @@ Start here when you need to find what this project is or why something behaves t
 |---|---|
 | Local checkout | `third_party/dsh-plugin-remote-access` in the DSH workspace |
 | GitHub | https://github.com/Mzy123l/dsh-plugin-remote-access |
-| Active branch | `responsive-design` (local; not pushed as of 2026-11-08) |
+| Active branch | `feat/dsh-0.3-compat` (fork line; see `git status` / remotes for the current push state) |
 
 ## Documents
 
@@ -16,7 +16,7 @@ Start here when you need to find what this project is or why something behaves t
 |---|---|---|
 | [`../README.md`](../README.md) | Install, configuration, phone layout, notifications, troubleshooting | You want to use the plugin |
 | [`../android/README.md`](../android/README.md) | Android shell: WatchService, notification channels, local build | You work on the app or its notifications |
-| [`responsive-spec.md`](responsive-spec.md) | Phone layout spec v1.1 and the resolved decisions | You change the phone layout |
+| [`responsive-spec.md`](responsive-spec.md) | Historical phone layout spec v1.1 and resolved decisions (superseded on composer/message controls by README and current code) | You need the earlier decisions or reasoning |
 | [`responsive-rework.md`](responsive-rework.md) | The research and work log behind the rework | You need the reasoning, not the rules |
 | [`desktop-parity.md`](desktop-parity.md) | What the parity guard checks and why | You touch shared CSS |
 | [`audit.md`](audit.md) | Geometry audit harness (`?ra=audit`) | You need measured layout evidence |
@@ -29,10 +29,14 @@ Start here when you need to find what this project is or why something behaves t
 ## Current state at a glance
 
 - The phone layout targets **portrait only**; landscape is out of scope by decision.
-- Compact chrome: session tabs stay, the header title text and the Chat/Trajectory row are
-  hidden, and the header collapses to one action row.
+- Compact chrome: session tabs stay with a top-aligned sidebar opener; the DSH session
+  header is out of the flow and its controls sit beside the task-progress row above the
+  composer (fallback: a slim row above the composer).
 - Notifications use three channels: `DSH watching` (silent, can be muted), `Waiting for you`,
   `Task finished`.
-- The access-mode picker is visible on phone pages; the plugin overrides `dsh-qol`'s
-  "Hide permission dropdown" rule.
+- Remote phone **and desktop** pages share the single-row composer: `+` at left, input in the
+  centre, send at right. Permission and model pickers are folded into the native `+` list;
+  the local page stays unchanged.
+- On phone messages, the persistent action row is hidden. Long-press opens the action sheet;
+  swipe left reveals the timestamp briefly.
 - Open work lives in the tickets above, not in this file.
