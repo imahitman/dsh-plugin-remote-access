@@ -1558,7 +1558,12 @@ html[data-ra-layout] [data-ra-permission] {
           }
           const placeholder = document.querySelector('[data-composer-placeholder]');
           if (placeholder) {
-            const short = layout === 'phone' ? (zh ? '发消息…' : (lang.startsWith('en') ? 'Message…' : '')) : '';
+            // 未选工作区的占位提示属于工作区选择器，不是可输入状态；不要套用短输入占位。
+            const input = document.querySelector('[data-composer-input]');
+            const editable = input !== null
+              && input.getAttribute('data-phase') !== 'inert'
+              && input.getAttribute('contenteditable') !== 'false';
+            const short = editable && layout === 'phone' ? (zh ? '发消息…' : (lang.startsWith('en') ? 'Message…' : '')) : '';
             if (short) {
               placeholder.setAttribute('data-ra-short-placeholder', short);
               placeholder.setAttribute('data-ra-placeholder-short', '');

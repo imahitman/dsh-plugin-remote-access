@@ -193,14 +193,21 @@ session cannot choose write access. The fork adds a `Permissions: …` chip in t
 - Phone-only additions in `PHONE_CSS`: single-line header controls moved into the task-progress
   row and hidden while a native picker overlaps; message action rows hidden with long-press
   action sheet + swipe-left timestamp; 44px invisible hit areas on `+`/send; short localized
-  phone placeholder; phone draft cap `min(6em, 24dvh)`.
+  phone placeholder for the editable composer; phone draft cap `min(6em, 24dvh)`.
 - `syncRemoteChrome()` runs on both remote layouts (desktop sync is now scheduled too) to update
-  the `+` accessible name and the phone-only short placeholder. `syncOverlayChrome()` toggles
-  `data-ra-overlay-open` for visible native dialogs/listboxes/menus.
+  the `+` accessible name and the phone-only short placeholder. It leaves an inert composer
+  alone, so the workspace chooser keeps DSH's own "Choose a workspace to start" instruction
+  instead of rendering a clipped input placeholder on Android WebView. `syncOverlayChrome()`
+  toggles `data-ra-overlay-open` for visible native dialogs/listboxes/menus.
 - Evidence for the change lives in the workspace at
   `.scratch/remote-access-messenger-composer/` (four required cells, picker routes, gestures,
   320px and `review-fixes.md`). Mobile evidence is Playwright Chrome at 412×845 touch because
-  the Android emulator was not available.
+  the Android emulator was not available. The follow-up Android 1.5.8-local.1 emulator run
+  caught the broken inert placeholder. `.scratch/remote-access-emulator/` holds the before
+  capture, the DevTools probe, and an after capture of the active `Message…` state; the inert
+  chooser guard is covered by the client DOM-stub checks, not by a second real-device capture.
+  The Android native tools handle still overlaps content near the vertical centre of the
+  viewport; that predates the composer change.
 
 ## Back gesture verification
 
@@ -227,7 +234,7 @@ C:\Workspace\deepseek-harness\tmp\gradle-8.13\bin\gradle.bat -p android assemble
 
 ```
 node tools/test-remote-access.mjs   # 267 checks
-node tools/test-client.mjs          # 66 checks
+node tools/test-client.mjs          # 68 checks
 node tools/check-config-schema.mjs  # 14 checks
 node tools/check-dsh-compat.mjs     # needs an unpacked DSH runtime
 ```
