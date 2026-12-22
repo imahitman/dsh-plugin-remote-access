@@ -364,6 +364,36 @@ check(
   phoneSheet.includes('html[data-ra-layout="phone"]:has([data-sidebar-opener]) .astb-sidebar-toggle { visibility: hidden; }'),
   'missing duplicate-opener rule',
 );
+check(
+  '手机布局：输入框长草稿封顶在四行左右',
+  phoneSheet.includes('html[data-ra-layout="phone"] [data-composer-input] { max-height: min(6em, 24dvh) !important;'),
+  'composer cap is not min(6em, 24dvh)',
+);
+check(
+  '手机布局：会话栏按钮与 tab 条顶对齐',
+  phoneSheet.includes('html[data-ra-layout="phone"]:has(.astb-bar) [data-shell-leading] { top: 3px !important; left: 8px !important; }'),
+  'missing top-aligned shell-leading rule',
+);
+check(
+  '手机布局：会话操作栏移出消息正文并单独隐藏',
+  phoneSheet.includes('html[data-ra-layout="phone"] [data-ra-msg-actions] { display: none !important; }'),
+  'missing hidden message action row rule',
+);
+check(
+  '手机布局：消息内嵌交互内容保留文本选择与原生上下文入口',
+  phoneSheet.includes('html[data-ra-layout="phone"] [data-ra-msg] :is(a, button, input, textarea, select, summary, label, pre, code, img, video, canvas, [contenteditable="true"], [role="button"], [role="link"]) { -webkit-touch-callout: default; -webkit-user-select: text; user-select: text; }'),
+  'missing interactive-descendant override',
+);
+check(
+  '手机布局：会话按钮停靠在任务进度条所在行',
+  phoneSheet.includes('html[data-ra-layout="phone"]:has(.astb-controls)[data-ra-dock-controls="dock"] .timeline-dock-bar { padding-right: calc(var(--ra-controls-width, 142px) + 6px) !important;'),
+  'missing task-dock control reservation rule',
+);
+check(
+  '手机布局：极窄屏的进度条行让出百分比以保留会话按钮',
+  phoneSheet.includes('html[data-ra-layout="phone"]:has(.astb-controls)[data-ra-dock-controls="dock"][data-ra-dock-tight] .timeline-dock-bar .timeline-dock-percent { display: none !important; }'),
+  'missing tight-dock percentage rule',
+);
 
 const deskDom = installDom({ width: 390, coarse: true });
 applyWithLayout({ isLoopback: false, remoteLayout: 'desktop' });

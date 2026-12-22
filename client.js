@@ -581,13 +581,143 @@ html[data-ra-layout="phone"][data-ra-tier="compact"] [class*="_headerActions"] >
   flex: 0 0 auto !important;
 }
 
+/* DSH 0.3 puts the session header under the session-tab strip. With the QoL
+   tab bar active, that header is mostly an empty row plus four controls.
+   Keep the controls, remove the header from the flow, and tuck the controls
+   into the task-progress row above the composer (or a slim row above the
+   composer when there is no progress dock). */
+html[data-ra-layout="phone"]:has(.astb-bar) [data-shell-leading] {
+  top: 3px !important;
+  left: 8px !important;
+}
+html[data-ra-layout="phone"]:has(.astb-controls)[data-ra-dock-controls] [data-slot="conversation.header"] header[class*="_header"] {
+  position: absolute !important;
+  top: 0 !important; left: 0 !important; right: 0 !important;
+  height: 0 !important; min-height: 0 !important;
+  padding: 0 !important; margin: 0 !important; border: 0 !important;
+  overflow: visible !important; display: block !important;
+  z-index: 12 !important; pointer-events: none !important;
+}
+html[data-ra-layout="phone"]:has(.astb-controls)[data-ra-dock-controls] [data-slot="conversation.header"] header[class*="_header"] [class*="_headerLeading"],
+html[data-ra-layout="phone"]:has(.astb-controls)[data-ra-dock-controls] [data-slot="conversation.header"] header[class*="_header"] [class*="_tabs"] {
+  display: none !important;
+}
+html[data-ra-layout="phone"]:has(.astb-controls)[data-ra-dock-controls] [data-slot="conversation.header"] header[class*="_header"] [class*="_titleRow"] {
+  position: fixed !important;
+  top: var(--ra-controls-top, 3px) !important;
+  right: var(--ra-controls-right, 34px) !important;
+  left: auto !important;
+  width: var(--ra-controls-width, 142px) !important; height: 28px !important; min-height: 0 !important;
+  display: flex !important; align-items: center !important; justify-content: flex-end !important; gap: 3px !important;
+  margin: 0 !important; padding: 0 !important; z-index: 25 !important; pointer-events: none !important;
+}
+html[data-ra-layout="phone"]:has(.astb-controls)[data-ra-dock-controls] [data-slot="conversation.header"] header[class*="_header"] [class*="_titleRow"] > * {
+  pointer-events: auto !important;
+}
+html[data-ra-layout="phone"]:has(.astb-controls)[data-ra-dock-controls] [data-slot="conversation.header"] header[class*="_header"] [class*="_titleCluster"] {
+  display: flex !important; align-items: center !important; width: auto !important; flex: 0 0 auto !important;
+  min-width: 0 !important; margin: 0 !important; padding: 0 !important; gap: 0 !important;
+}
+html[data-ra-layout="phone"]:has(.astb-controls)[data-ra-dock-controls] [data-slot="conversation.header"] header[class*="_header"] [class*="_titleCluster"] > :not([class*="_headerActions"]) {
+  display: none !important;
+}
+html[data-ra-layout="phone"]:has(.astb-controls)[data-ra-dock-controls] [data-slot="conversation.header"] header[class*="_header"] [class*="_headerActions"] {
+  display: flex !important; align-items: center !important; width: auto !important; height: 28px !important;
+  margin: 0 !important; padding: 0 !important; overflow: visible !important;
+}
+html[data-ra-layout="phone"]:has(.astb-controls)[data-ra-dock-controls] [data-slot="conversation.header"] header[class*="_header"] [data-ra-stats] {
+  width: 26px !important; height: 26px !important; margin: 0 2px !important; border: 0 !important;
+}
+html[data-ra-layout="phone"]:has(.astb-controls)[data-ra-dock-controls] [data-slot="conversation.header"] header[class*="_header"] [class*="_headerUtilities"] {
+  display: flex !important; align-items: center !important; gap: 2px !important;
+  width: auto !important; height: 28px !important; min-width: 0 !important; margin: 0 !important; padding: 0 !important;
+}
+html[data-ra-layout="phone"]:has(.astb-controls)[data-ra-dock-controls] [data-slot="conversation.header"] header[class*="_header"] [class*="_headerCorner"] {
+  display: flex !important; align-items: center !important; width: 28px !important; height: 28px !important;
+  margin: 0 !important; padding: 0 !important;
+}
+html[data-ra-layout="phone"]:has(.astb-controls)[data-ra-dock-controls="dock"] .timeline-dock-bar {
+  padding-right: calc(var(--ra-controls-width, 142px) + 6px) !important;
+  box-sizing: border-box !important;
+}
+html[data-ra-layout="phone"]:has(.astb-controls)[data-ra-dock-controls="dock"] .timeline-dock-bar .timeline-dock-title {
+  display: none !important;
+}
+html[data-ra-layout="phone"]:has(.astb-controls)[data-ra-dock-controls="dock"] .timeline-dock-bar .timeline-progress {
+  flex: 1 1 auto !important;
+  width: auto !important;
+  min-width: 24px !important;
+}
+html[data-ra-layout="phone"]:has(.astb-controls)[data-ra-dock-controls="stack"] [class*="_composerStack"] {
+  padding-top: 32px !important;
+}
+html[data-ra-layout="phone"]:has(.astb-controls)[data-ra-dock-controls="dock"][data-ra-dock-tight] .timeline-dock-bar .timeline-dock-percent {
+  display: none !important;
+}
+
 /* 输入框长文本封顶：一条长草稿不该把对话区挤成一条缝（13 号票）。
-   上限取「12 行」与「可视高度 40%」的较小者，超出在框内滚动。 */
+   手机上只给四行左右的高度，超出在框内滚动；不再让输入框长到四分之一屏。 */
 html[data-ra-layout="phone"] [data-composer-input] {
-  max-height: min(12em, 40dvh) !important;
+  max-height: min(6em, 24dvh) !important;
   overflow-y: auto !important;
   overscroll-behavior: contain;
 }
+
+/* 手机上消息的常驻操作栏太占空间。按住消息打开同一组操作，时间改为向左滑时短暂露出；
+   桌面布局不命中这些规则，操作栏仍留在消息右侧。 */
+html[data-ra-layout="phone"] [data-ra-msg] {
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+html[data-ra-layout="phone"] [data-ra-msg] :is(a, button, input, textarea, select, summary, label, pre, code, img, video, canvas, [contenteditable="true"], [role="button"], [role="link"]) {
+  -webkit-touch-callout: default;
+  -webkit-user-select: text;
+  user-select: text;
+}
+html[data-ra-layout="phone"] [data-ra-msg][tabindex="0"]:focus-visible {
+  outline: 2px solid var(--dsw-alias-border-focus, #4f8cff);
+  outline-offset: -2px;
+  border-radius: 8px;
+}
+html[data-ra-layout="phone"] [data-ra-msg-actions] {
+  display: none !important;
+}
+html[data-ra-layout="phone"] #dsh-ra-msg-menu {
+  position: fixed; inset: 0; z-index: 95; display: none;
+  background: rgba(0, 0, 0, 0.32);
+}
+html[data-ra-layout="phone"] #dsh-ra-msg-menu[data-open] { display: block; }
+html[data-ra-layout="phone"] #dsh-ra-msg-menu .dsh-ra-msg-menu-sheet {
+  position: absolute; left: 12px; right: 12px; bottom: max(14px, env(safe-area-inset-bottom, 0px));
+  max-height: 70vh; overflow-y: auto; padding: 6px; border-radius: 16px;
+  background: var(--dsw-alias-bg-layer-2, #2c2c2e);
+  color: var(--dsw-alias-label-primary, #f9fafb);
+  border: 1px solid var(--dsw-alias-border-l3, rgba(127, 127, 127, 0.3));
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.28);
+}
+html[data-ra-layout="phone"] #dsh-ra-msg-menu .dsh-ra-msg-menu-item {
+  display: flex; align-items: center; gap: 12px; width: 100%; min-height: 46px;
+  padding: 0 12px; border: 0; border-radius: 10px; background: transparent;
+  color: inherit; font: inherit; font-size: 14px; text-align: left;
+  -webkit-tap-highlight-color: transparent;
+}
+html[data-ra-layout="phone"] #dsh-ra-msg-menu .dsh-ra-msg-menu-item:active {
+  background: rgba(127, 127, 127, 0.2);
+}
+html[data-ra-layout="phone"] #dsh-ra-msg-menu .dsh-ra-msg-menu-icon {
+  display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto;
+  width: 18px; height: 18px;
+}
+html[data-ra-layout="phone"] #dsh-ra-msg-time {
+  position: fixed; right: 10px; z-index: 96; display: none;
+  padding: 4px 8px; border-radius: 999px;
+  background: var(--dsw-alias-bg-layer-2, #2c2c2e);
+  color: var(--dsw-alias-label-secondary, #8b949e);
+  border: 1px solid var(--dsw-alias-border-l3, rgba(127, 127, 127, 0.3));
+  font-size: 11px; line-height: 16px; white-space: nowrap; pointer-events: none;
+}
+html[data-ra-layout="phone"] #dsh-ra-msg-time[data-open] { display: block; }
 
 /* 2. 默认权限入口
    手机档没有官方的会话权限选择器，所以这里留一个盾牌图标按钮，塞进输入区左侧工具行。
@@ -1066,6 +1196,12 @@ html[data-ra-layout="phone"] [class*="_4AI11G_label"] {
           try { /* 不再碰这个属性，见下方说明 */ } catch { /* 忽略 */ }
           const scrimOff = document.getElementById(SCRIM_ID);
           if (scrimOff) scrimOff.removeAttribute('data-open');
+          clearMessageMarkers();
+          document.documentElement.removeAttribute('data-ra-dock-controls');
+          document.documentElement.removeAttribute('data-ra-dock-tight');
+          document.documentElement.style.removeProperty('--ra-controls-top');
+          document.documentElement.style.removeProperty('--ra-controls-right');
+          document.documentElement.style.removeProperty('--ra-controls-width');
           return;
         }
         // 「左侧栏覆盖」是壁纸引擎自己的开关：它做的就是给 body 挂这个属性，让原生侧栏跟着玻璃配方走
@@ -1095,6 +1231,8 @@ html[data-ra-layout="phone"] [class*="_4AI11G_label"] {
         tagSettings();
         hideUselessRightControls();
         hideDesktopOnlyControls();
+        tagMessageActions();
+        syncDockControls();
         // 侧栏展开（没有 data-sidebar-collapsed）→ 抽屉模式：正文占满宽度，侧栏浮在上面
         const drawer = !frame.hasAttribute('data-sidebar-collapsed');
         const drawerChanged = drawer !== wasDrawer;
@@ -1121,6 +1259,495 @@ html[data-ra-layout="phone"] [class*="_4AI11G_label"] {
       }
       let wasDrawer = false;
       let wasRightOpen = false;
+
+      // ---------------------------------------------------------------- message actions on phone
+      //
+      // Phone layout hides the persistent post-message action row. Holding a
+      // message re-opens its native actions in a sheet; swiping left reveals
+      // the timestamp that normally lives in that row, then hides it again.
+      const MSG_MENU_ID = 'dsh-ra-msg-menu';
+      const MSG_TIME_ID = 'dsh-ra-msg-time';
+      let messageMenu = null;
+      let messageTimeBadge = null;
+      let messagePointer = null;
+      let messageTimeHideTimer = null;
+      let messageMenuGuardUntil = 0;
+      let messageMenuReturnFocus = null;
+
+      function messageMenuOpen() {
+        return Boolean(messageMenu && messageMenu.hasAttribute('data-open'));
+      }
+
+      /** Native message-action kind, independent of the DSH UI language. */
+      function actionKind(button) {
+        if (!button || button.tagName !== 'BUTTON') return '';
+        const icons = [
+          ...button.querySelectorAll('svg[data-icon]'),
+          ...button.querySelectorAll('use'),
+        ].map((node) => {
+          if (node.tagName === 'svg') return node.getAttribute('data-icon') || '';
+          return node.getAttribute('href') || node.getAttribute('xlink:href') || '';
+        }).join(' ').toLowerCase();
+        if (/dislike|thumb[-_]?down|thumbs[-_]?down/.test(icons)) return 'bad';
+        if (/like|thumb[-_]?up|thumbs[-_]?up/.test(icons)) return 'good';
+        if (/branch|fork/.test(icons)) return 'branch';
+        if (/copy/.test(icons)) return 'copy';
+        const label = `${button.getAttribute('aria-label') || ''} ${button.getAttribute('title') || ''} ${(button.innerText || '').trim()}`.toLowerCase();
+        if (/bad response|dislike|thumb.*down|有问题的回答|差评|踩/.test(label)) return 'bad';
+        if (/good response|remove rating|remove feedback|\blike\b|thumb.*up|好的回答|好评|赞|取消评价/.test(label)) return 'good';
+        if (/branch|fork|分支/.test(label)) return 'branch';
+        if (/copy|复制|拷贝/.test(label)) return 'copy';
+        return '';
+      }
+
+      function hasFeedbackAction(row) {
+        if (!row) return false;
+        for (const button of row.querySelectorAll('button')) {
+          const kind = actionKind(button);
+          if (kind === 'good' || kind === 'bad') return true;
+        }
+        return false;
+      }
+
+      function actionLabel(button, kind) {
+        const explicit = (button.getAttribute('aria-label') || button.getAttribute('title') || '').trim();
+        if (explicit) return explicit;
+        const text = (button.innerText || '').trim();
+        if (text) return text;
+        const zh = /^zh/i.test((document.documentElement.lang || '').trim());
+        const labels = zh
+          ? { copy: '复制', good: '好的回答', bad: '有问题的回答', branch: '在新对话中分支' }
+          : { copy: 'Copy', good: 'Good response', bad: 'Bad response', branch: 'Branch to new chat' };
+        return labels[kind] || '';
+      }
+
+      function closeMessageMenu() {
+        const wasOpen = messageMenuOpen();
+        if (messageMenu) messageMenu.removeAttribute('data-open');
+        const returnTo = messageMenuReturnFocus;
+        messageMenuReturnFocus = null;
+        if (wasOpen && returnTo && returnTo.isConnected && typeof returnTo.focus === 'function') {
+          try { returnTo.focus({ preventScroll: true }); } catch { /* 忽略 */ }
+        }
+      }
+
+      function clearMessageMarkers() {
+        try { closeMessageMenu(); } catch { /* 忽略 */ }
+        try { cancelMessagePointer(); } catch { /* 忽略 */ }
+        if (messageTimeHideTimer !== null) {
+          try { window.clearTimeout(messageTimeHideTimer); } catch { /* 忽略 */ }
+          messageTimeHideTimer = null;
+        }
+        try { messageMenu?.remove(); } catch { /* 忽略 */ }
+        try { messageTimeBadge?.remove(); } catch { /* 忽略 */ }
+        messageMenu = null;
+        messageTimeBadge = null;
+        try {
+          for (const el of document.querySelectorAll('[data-ra-tabindex]')) {
+            el.removeAttribute('tabindex');
+            el.removeAttribute('data-ra-tabindex');
+          }
+          for (const el of document.querySelectorAll('[data-ra-msg-actions]')) el.removeAttribute('data-ra-msg-actions');
+          for (const el of document.querySelectorAll('[data-ra-msg-time]')) el.removeAttribute('data-ra-msg-time');
+          for (const el of document.querySelectorAll('[data-ra-msg]')) el.removeAttribute('data-ra-msg');
+        } catch { /* 忽略 */ }
+      }
+
+      // Phone: the session controls live beside the task-progress dock above
+      // the composer. When no dock is visible they keep a slim row above the
+      // composer instead of returning under the tabs. Positions are viewport
+      // coordinates because the controls are fixed while the composer is sticky.
+      function syncDockControls() {
+        try {
+          const root = document.documentElement;
+          const hasTabbar = Boolean(document.querySelector('.astb-controls'));
+          const row = document.querySelector('[data-slot="conversation.header"] header[class*="_header"] [class*="_titleRow"]');
+          const stack = document.querySelector('[class*="_composerStack"]');
+          const hero = Boolean(stack && /(^|\s)\S*_composerHero(\s|$)/.test(String(stack.className)));
+          if (row && !hero) {
+            let parts = 0;
+            let visible = 0;
+            for (const child of row.children) {
+              const r = child.getBoundingClientRect();
+              if (r.width > 0 && r.height > 0) { parts += r.width; visible += 1; }
+            }
+            const rowStyle = getComputedStyle(row);
+            const gap = parseFloat(rowStyle.columnGap) || parseFloat(rowStyle.gap) || 0;
+            const width = Math.ceil(parts + gap * Math.max(0, visible - 1)) + 1;
+            if (width > 20) root.style.setProperty('--ra-controls-width', `${width}px`);
+          }
+          let mode = '';
+          if (hasTabbar && row && !hero) {
+            const dock = document.querySelector('.timeline-dock');
+            const dr = dock?.getBoundingClientRect();
+            if (dr && dr.width > 16 && dr.height > 16) mode = 'dock';
+            else if (stack) {
+              const sr = stack.getBoundingClientRect();
+              if (sr.width > 16 && sr.height > 16) mode = 'stack';
+            }
+            if (!mode) mode = 'top';
+          }
+          if (!mode) {
+            root.removeAttribute('data-ra-dock-controls');
+            root.removeAttribute('data-ra-dock-tight');
+            root.style.removeProperty('--ra-controls-top');
+            root.style.removeProperty('--ra-controls-right');
+            root.style.removeProperty('--ra-controls-width');
+            return;
+          }
+          root.setAttribute('data-ra-dock-controls', mode);
+          const vw = window.innerWidth || 0;
+          if (mode === 'dock') {
+            const r = document.querySelector('.timeline-dock').getBoundingClientRect();
+            root.style.setProperty('--ra-controls-top', `${Math.round(r.top + 4)}px`);
+            root.style.setProperty('--ra-controls-right', `${Math.max(0, Math.round(vw - r.right))}px`);
+            const bar = document.querySelector('.timeline-dock-bar');
+            const controlsWidth = parseFloat(getComputedStyle(root).getPropertyValue('--ra-controls-width')) || 142;
+            const tight = Boolean(bar && bar.getBoundingClientRect().width - controlsWidth - 6 < 120);
+            if (tight) root.setAttribute('data-ra-dock-tight', '');
+            else root.removeAttribute('data-ra-dock-tight');
+          } else if (mode === 'stack') {
+            root.removeAttribute('data-ra-dock-tight');
+            const stack = document.querySelector('[class*="_composerStack"]');
+            const r = stack.getBoundingClientRect();
+            const card = stack.querySelector('[data-composer-card]');
+            const cr = card?.getBoundingClientRect();
+            const rightEdge = cr && cr.width > 0 ? cr.right : r.right;
+            root.style.setProperty('--ra-controls-top', `${Math.round(r.top + 2)}px`);
+            root.style.setProperty('--ra-controls-right', `${Math.max(6, Math.round(vw - rightEdge) + 2)}px`);
+          } else {
+            root.removeAttribute('data-ra-dock-tight');
+            root.style.removeProperty('--ra-controls-top');
+            root.style.removeProperty('--ra-controls-right');
+          }
+        } catch { /* 忽略 */ }
+      }
+
+      function markMessageFlow(flow) {
+        flow.setAttribute('data-ra-msg', '');
+        if (!flow.hasAttribute('tabindex')) {
+          flow.setAttribute('data-ra-tabindex', '');
+          flow.setAttribute('tabindex', '0');
+        }
+      }
+
+      function tagMessageActions() {
+        try {
+          const flows = document.querySelectorAll('[data-chat-flow-kind]');
+          const turnsWithActions = new Set();
+          for (const flow of flows) {
+            const rows = flow.querySelectorAll('[class*="_actions"]');
+            let actionRow = null;
+            for (const row of rows) {
+              for (const child of row.children) {
+                if (actionKind(child) === 'copy') {
+                  actionRow = row;
+                  break;
+                }
+              }
+              if (actionRow) break;
+            }
+            if (!actionRow) continue;
+            markMessageFlow(flow);
+            actionRow.setAttribute('data-ra-msg-actions', '');
+            const turn = flow.getAttribute('data-chat-turn');
+            if (turn && hasFeedbackAction(actionRow)) turnsWithActions.add(turn);
+            const time = actionRow.querySelector('[class*="_timeStart"], [class*="_timeEnd"]');
+            if (time) time.setAttribute('data-ra-msg-time', '');
+          }
+          // The assistant's prose sits in assistant-step rows; its Copy /
+          // feedback row sits in the turn-tail row at the end of the turn.
+          // Mark the prose rows too so holding the visible answer opens the
+          // action sheet for that turn.
+          if (turnsWithActions.size > 0) {
+            for (const flow of flows) {
+              if (flow.getAttribute('data-chat-flow-kind') !== 'assistant-step') continue;
+              const turn = flow.getAttribute('data-chat-turn');
+              if (turn && turnsWithActions.has(turn)) markMessageFlow(flow);
+            }
+          }
+        } catch { /* best effort */ }
+      }
+
+      function actionsForMessage(flow) {
+        if (!flow) return null;
+        const own = flow.querySelector('[data-ra-msg-actions]');
+        if (own) return own;
+        if (flow.getAttribute('data-chat-flow-kind') !== 'assistant-step') return null;
+        const turn = flow.getAttribute('data-chat-turn');
+        if (!turn) return null;
+        for (const row of document.querySelectorAll('[data-ra-msg-actions]')) {
+          const owner = row.closest('[data-chat-flow-kind]');
+          if (owner && owner.getAttribute('data-chat-turn') === turn && hasFeedbackAction(row)) return row;
+        }
+        return null;
+      }
+
+      function applyFloatingTheme(el, source, useSecondary) {
+        try {
+          const cs = getComputedStyle(source);
+          const bg = (cs.getPropertyValue('--dsw-alias-bg-layer-2') || cs.getPropertyValue('--dsw-alias-bg-layer-1') || '').trim();
+          const fg = (cs.getPropertyValue(useSecondary ? '--dsw-alias-label-secondary' : '--dsw-alias-label-primary') || cs.getPropertyValue('--dsw-alias-label-primary') || '').trim();
+          const border = (cs.getPropertyValue('--dsw-alias-border-l3') || '').trim();
+          if (bg) el.style.background = bg;
+          if (fg) el.style.color = fg;
+          if (border) el.style.borderColor = border;
+        } catch { /* 忽略 */ }
+      }
+
+      function ensureMessageMenu() {
+        if (messageMenu) return messageMenu;
+        const menu = document.createElement('div');
+        menu.id = MSG_MENU_ID;
+        menu.setAttribute('role', 'presentation');
+        menu.addEventListener('click', (event) => {
+          if (event.target === menu && Date.now() >= messageMenuGuardUntil) closeMessageMenu();
+        });
+        document.body.appendChild(menu);
+        messageMenu = menu;
+        return menu;
+      }
+
+      function openMessageMenu(flow) {
+        try {
+          if (!flow) return;
+          const actions = actionsForMessage(flow);
+          if (!actions) return;
+          const items = [];
+          for (const source of actions.querySelectorAll('button')) {
+            const kind = actionKind(source);
+            if (!kind) continue;
+            const label = actionLabel(source, kind);
+            if (label) items.push({ label, source });
+          }
+          if (items.length === 0) return;
+          const menu = ensureMessageMenu();
+          messageMenuReturnFocus = document.activeElement && typeof document.activeElement.focus === 'function' ? document.activeElement : null;
+          menu.textContent = '';
+          const sheet = document.createElement('div');
+          sheet.className = 'dsh-ra-msg-menu-sheet';
+          sheet.setAttribute('role', 'menu');
+          sheet.setAttribute('aria-label', /^zh/i.test((document.documentElement.lang || '').trim()) ? '消息操作' : 'Message actions');
+          applyFloatingTheme(sheet, flow, false);
+          for (const item of items) {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'dsh-ra-msg-menu-item';
+            button.setAttribute('role', 'menuitem');
+            const icon = document.createElement('span');
+            icon.className = 'dsh-ra-msg-menu-icon';
+            icon.setAttribute('aria-hidden', 'true');
+            icon.innerHTML = item.source.innerHTML;
+            const label = document.createElement('span');
+            label.textContent = item.label;
+            button.appendChild(icon);
+            button.appendChild(label);
+            button.addEventListener('click', (event) => {
+              event.preventDefault();
+              event.stopPropagation();
+              closeMessageMenu();
+              try { item.source.click(); } catch { /* 忽略 */ }
+            });
+            sheet.appendChild(button);
+          }
+          menu.appendChild(sheet);
+          menu.setAttribute('data-open', '');
+          messageMenuGuardUntil = Date.now() + 400;
+          const firstItem = sheet.querySelector('.dsh-ra-msg-menu-item');
+          if (firstItem) {
+            try { firstItem.focus({ preventScroll: true }); } catch { /* 忽略 */ }
+          }
+        } catch { /* 忽略 */ }
+      }
+
+      function ensureMessageTimeBadge() {
+        if (messageTimeBadge) return messageTimeBadge;
+        const badge = document.createElement('span');
+        badge.id = MSG_TIME_ID;
+        badge.setAttribute('aria-hidden', 'true');
+        document.body.appendChild(badge);
+        messageTimeBadge = badge;
+        return badge;
+      }
+
+      function scheduleMessageTimeHide(delay) {
+        if (messageTimeHideTimer !== null) {
+          try { window.clearTimeout(messageTimeHideTimer); } catch { /* 忽略 */ }
+        }
+        messageTimeHideTimer = window.setTimeout(() => {
+          messageTimeHideTimer = null;
+          try { if (messageTimeBadge) messageTimeBadge.removeAttribute('data-open'); } catch { /* 忽略 */ }
+        }, delay);
+      }
+
+      function showMessageTime(flow, clientY) {
+        try {
+          const actions = actionsForMessage(flow);
+          const time = actions?.querySelector('[data-ra-msg-time]') || flow.querySelector('[data-ra-msg-time]');
+          const text = (time?.textContent || '').trim();
+          if (!text) return;
+          const badge = ensureMessageTimeBadge();
+          badge.textContent = text;
+          applyFloatingTheme(badge, flow, true);
+          const maxTop = Math.max(52, (window.innerHeight || 845) - 56);
+          const top = Math.max(52, Math.min(maxTop, (Number.isFinite(clientY) ? clientY : 120) - 14));
+          badge.style.top = `${Math.round(top)}px`;
+          badge.setAttribute('data-open', '');
+          scheduleMessageTimeHide(1700);
+        } catch { /* 忽略 */ }
+      }
+
+      function isMessageGestureTarget(target) {
+        if (!target || typeof target.closest !== 'function') return false;
+        if (target.closest('button, a, input, textarea, select, summary, label, pre, table, code, img, video, canvas, [contenteditable="true"], [role="button"], [role="link"]')) return false;
+        const flow = target.closest('[data-ra-msg]');
+        if (!flow) return false;
+        try {
+          for (let el = target; el && el !== flow.parentElement; el = el.parentElement) {
+            if (!el || el.nodeType !== 1) continue;
+            if (el.scrollWidth - el.clientWidth > 24) {
+              const ox = getComputedStyle(el).overflowX;
+              if (ox === 'auto' || ox === 'scroll' || ox === 'overlay') return false;
+            }
+          }
+        } catch { /* 忽略 */ }
+        return true;
+      }
+
+      function cancelMessagePointer() {
+        const state = messagePointer;
+        messagePointer = null;
+        if (state?.timer) {
+          try { window.clearTimeout(state.timer); } catch { /* 忽略 */ }
+        }
+      }
+
+      function onMessagePointerDown(event) {
+        if (stopped || !phoneNow()) return;
+        if (event.isPrimary === false) return;
+        if (event.pointerType === 'mouse' && event.button !== 0) return;
+        if (messageMenuOpen() || !isMessageGestureTarget(event.target)) return;
+        if (document.documentElement.hasAttribute('data-ra-drawer') || rightPanelOpen()) return;
+        cancelMessagePointer();
+        const flow = event.target.closest('[data-ra-msg]');
+        const state = {
+          pointerId: event.pointerId,
+          x: event.clientX,
+          y: event.clientY,
+          flow,
+          moved: false,
+          revealed: false,
+          longPressed: false,
+          timer: null,
+        };
+        state.timer = window.setTimeout(() => {
+          if (messagePointer !== state || state.moved) return;
+          state.timer = null;
+          state.longPressed = true;
+          openMessageMenu(state.flow);
+          try { window.navigator?.vibrate?.(8); } catch { /* 忽略 */ }
+        }, 520);
+        messagePointer = state;
+      }
+
+      function onMessagePointerMove(event) {
+        const state = messagePointer;
+        if (!state || event.pointerId !== state.pointerId) return;
+        const dx = event.clientX - state.x;
+        const dy = event.clientY - state.y;
+        if (!state.moved && Math.abs(dx) + Math.abs(dy) > 10) {
+          state.moved = true;
+          if (state.timer) {
+            try { window.clearTimeout(state.timer); } catch { /* 忽略 */ }
+            state.timer = null;
+          }
+        }
+        if (event.pointerType && event.pointerType !== 'mouse') return;
+        if (state.longPressed || state.revealed) return;
+        if (dx <= -24 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+          if (state.timer) {
+            try { window.clearTimeout(state.timer); } catch { /* 忽略 */ }
+            state.timer = null;
+          }
+          state.revealed = true;
+          showMessageTime(state.flow, event.clientY);
+        }
+      }
+
+      function onMessagePointerUp(event) {
+        const state = messagePointer;
+        if (!state || event.pointerId !== state.pointerId) return;
+        if (state.timer) {
+          try { window.clearTimeout(state.timer); } catch { /* 忽略 */ }
+        }
+        if (state.revealed) scheduleMessageTimeHide(1400);
+        if (state.longPressed) messageMenuGuardUntil = Date.now() + 500;
+        messagePointer = null;
+      }
+
+      function onMessagePointerCancel(event) {
+        const state = messagePointer;
+        if (!state || event.pointerId !== state.pointerId) return;
+        if (state.revealed) scheduleMessageTimeHide(1400);
+        if (state.longPressed) messageMenuGuardUntil = Date.now() + 500;
+        cancelMessagePointer();
+      }
+
+      function onMessageContextMenu(event) {
+        if (stopped || !phoneNow()) return;
+        const target = event.target;
+        if (target && typeof target.closest === 'function' && target.closest('[data-ra-msg]') && isMessageGestureTarget(target)) {
+          event.preventDefault();
+        }
+      }
+
+      function onMessageKeyDown(event) {
+        if (!event) return;
+        if (messageMenuOpen()) {
+          if (event.key === 'Escape') {
+            closeMessageMenu();
+            if (event.stopPropagation) event.stopPropagation();
+            return;
+          }
+          if (event.key === 'Tab') {
+            const items = [...messageMenu.querySelectorAll('.dsh-ra-msg-menu-item')];
+            if (items.length === 0) return;
+            const current = items.indexOf(document.activeElement);
+            const next = event.shiftKey
+              ? (current <= 0 ? items.length - 1 : current - 1)
+              : (current === -1 || current === items.length - 1 ? 0 : current + 1);
+            event.preventDefault();
+            items[next].focus();
+          }
+          return;
+        }
+        if (event.key === 'Escape' && messageTimeBadge && messageTimeBadge.hasAttribute('data-open')) {
+          messageTimeBadge.removeAttribute('data-open');
+          return;
+        }
+        if (event.key === 'Enter' || event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+          const target = event.target;
+          if (target && typeof target.matches === 'function' && target.matches('[data-ra-msg]') && isMessageGestureTarget(target)) {
+            const flow = target.closest('[data-ra-msg]');
+            if (actionsForMessage(flow)) {
+              event.preventDefault();
+              openMessageMenu(flow);
+            }
+          }
+        }
+      }
+
+      function cleanupMessageGestures() {
+        try {
+          window.removeEventListener('pointerdown', onMessagePointerDown);
+          window.removeEventListener('pointermove', onMessagePointerMove);
+          window.removeEventListener('pointerup', onMessagePointerUp);
+          window.removeEventListener('pointercancel', onMessagePointerCancel);
+          document.removeEventListener('contextmenu', onMessageContextMenu, true);
+          document.removeEventListener('keydown', onMessageKeyDown, true);
+        } catch { /* 忽略 */ }
+        try { clearMessageMarkers(); } catch { /* 忽略 */ }
+      }
 
       /** DOM 变动很密（聊天流式输出），所以合并到 200ms 一次，且只在手机布局下干活 */
       function scheduleSync() {
@@ -1195,9 +1822,15 @@ html[data-ra-layout="phone"] [class*="_4AI11G_label"] {
       // 档位跟着宽度走（横竖屏切换、分屏、折叠屏展开）。只改属性，不重排 DSH 的网格。
       bindMedia('(max-width: 480px)', () => syncTier());
       try {
-        const onResize = () => syncTier();
+        const onResize = () => { syncTier(); scheduleSync(); };
         window.addEventListener('resize', onResize, { passive: true });
         mediaSources.push(() => window.removeEventListener('resize', onResize));
+      } catch { /* 忽略 */ }
+      try {
+        const visual = window.visualViewport;
+        const onVisualResize = () => scheduleSync();
+        visual?.addEventListener('resize', onVisualResize);
+        mediaSources.push(() => visual?.removeEventListener('resize', onVisualResize));
       } catch { /* 忽略 */ }
 
       // 从别处回到这个页面时重读一次配置。最常见的路径是：在桌面端把「远程UI布局」改完、再拿起手机看 ——
@@ -1388,6 +2021,7 @@ html[data-ra-layout="phone"] [class*="_4AI11G_label"] {
       const RATIO_EDGE = 1.25;
       const RATIO_MID = 1.8;
       let swipe = null;
+      let messageSwipe = null;
       const phoneNow = () => document.documentElement.getAttribute('data-ra-layout') === 'phone';
 
       /**
@@ -1407,6 +2041,9 @@ html[data-ra-layout="phone"] [class*="_4AI11G_label"] {
         try {
           for (let el = target, depth = 0; el && depth < 14; el = el.parentElement, depth += 1) {
             if (typeof Element === 'undefined' || !(el instanceof Element)) break;
+            // Message rows own horizontal swipes in phone layout: swiping left
+            // reveals the timestamp instead of opening the right sidebar.
+            if (el.hasAttribute('data-ra-msg')) return true;
             const tag = el.tagName;
             if (tag === 'CANVAS' || tag === 'VIDEO' || tag === 'IMG') return true;
             if (tag === 'SELECT' || tag === 'TEXTAREA') return true;
@@ -1438,10 +2075,23 @@ html[data-ra-layout="phone"] [class*="_4AI11G_label"] {
       }
 
       function onTouchStart(e) {
-        if (!phoneNow() || e.touches.length !== 1) { swipe = null; return; }
+        if (!phoneNow() || e.touches.length !== 1) { swipe = null; messageSwipe = null; return; }
         // 抽屉开着时，整层都是我们自己的侧栏列表（工作区/会话那一串）：不再问「这一划归谁」——
         // 否则列表里任何一个横向略有溢出的容器都会把「滑回主页」整个吃掉（真机上就是这么发生的）。
         const drawerOpen = document.documentElement.hasAttribute('data-ra-drawer');
+        messageSwipe = null;
+        if (!drawerOpen && !rightPanelOpen() && isMessageGestureTarget(e.target)) {
+          const point = e.touches[0];
+          messageSwipe = {
+            x: point.clientX,
+            y: point.clientY,
+            flow: e.target.closest('[data-ra-msg]'),
+            horizontal: false,
+            revealed: false,
+          };
+          swipe = null;
+          return;
+        }
         if (!drawerOpen && horizontalOwner(e.target)) { swipe = null; return; }
         const point = e.touches[0];
         const width = window.innerWidth || 0;
@@ -1455,6 +2105,23 @@ html[data-ra-layout="phone"] [class*="_4AI11G_label"] {
       }
 
       function onTouchMove(e) {
+        if (messageSwipe) {
+          if (e.touches.length !== 1) { messageSwipe = null; return; }
+          const point = e.touches[0];
+          const dx = point.clientX - messageSwipe.x;
+          const dy = point.clientY - messageSwipe.y;
+          if (!messageSwipe.horizontal) {
+            if (Math.abs(dx) < 10) return;
+            if (dx >= 0 || Math.abs(dx) <= Math.abs(dy) * 1.4) { messageSwipe = null; return; }
+            messageSwipe.horizontal = true;
+          }
+          if (e.cancelable) e.preventDefault();
+          if (!messageSwipe.revealed && dx <= -24) {
+            messageSwipe.revealed = true;
+            showMessageTime(messageSwipe.flow, point.clientY);
+          }
+          return;
+        }
         if (!swipe || e.touches.length !== 1) return;
         const point = e.touches[0];
         const dx = point.clientX - swipe.x;
@@ -1471,6 +2138,12 @@ html[data-ra-layout="phone"] [class*="_4AI11G_label"] {
       }
 
       function onTouchEnd(e) {
+        if (messageSwipe) {
+          const state = messageSwipe;
+          messageSwipe = null;
+          if (state.revealed) scheduleMessageTimeHide(1400);
+          return;
+        }
         const started = swipe;
         swipe = null;
         if (!started || !started.horizontal) return;
@@ -1499,6 +2172,14 @@ html[data-ra-layout="phone"] [class*="_4AI11G_label"] {
         window.addEventListener('touchmove', onTouchMove, { passive: false });
         window.addEventListener('touchend', onTouchEnd, { passive: true });
       } catch { /* 没有触摸 API 就算了 */ }
+      try {
+        window.addEventListener('pointerdown', onMessagePointerDown, { passive: true });
+        window.addEventListener('pointermove', onMessagePointerMove, { passive: true });
+        window.addEventListener('pointerup', onMessagePointerUp, { passive: true });
+        window.addEventListener('pointercancel', onMessagePointerCancel, { passive: true });
+        document.addEventListener('contextmenu', onMessageContextMenu, true);
+        document.addEventListener('keydown', onMessageKeyDown, true);
+      } catch { /* 忽略 */ }
 
       // ---------------------------------------------------------------- 会话行：点一条就把抽屉收掉
       //
@@ -1629,6 +2310,7 @@ html[data-ra-layout="phone"] [class*="_4AI11G_label"] {
       function backLayerCount() {
         if (stopped || !phoneLayoutNow()) return 0;
         let count = 0;
+        if (messageMenuOpen()) count += 1;
         if (topOfficialOverlay()) count += 1;
         if (rightPanelOpen()) count += 1;
         // 抽屉：优先读我们自己的标记，再回退到官方 frame 的属性。
@@ -1653,6 +2335,10 @@ html[data-ra-layout="phone"] [class*="_4AI11G_label"] {
       /** 关掉最上面那层；返回是否交出了一层（外壳吃掉这一下返回键） */
       function closeTopBackLayer() {
         if (stopped || !phoneLayoutNow()) return false;
+        if (messageMenuOpen()) {
+          closeMessageMenu();
+          return true;
+        }
         if (topOfficialOverlay()) {
           try {
             // 合成事件没有 isTrusted，但官方那条 document 上的 Escape 监听不查它（真机上验过）；
@@ -1717,6 +2403,7 @@ html[data-ra-layout="phone"] [class*="_4AI11G_label"] {
           window.removeEventListener('touchmove', onTouchMove);
           window.removeEventListener('touchend', onTouchEnd);
         } catch { /* 忽略 */ }
+        cleanupMessageGestures();
         // 会话行那两下：监听要收回；万一停用时正卡在「按住焦点」的窗口里，输入框也要放开
         try {
           document.removeEventListener('click', onDocumentClick);
