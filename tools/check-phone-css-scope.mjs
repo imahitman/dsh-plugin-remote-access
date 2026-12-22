@@ -32,14 +32,17 @@ if (!match) {
   console.error('PHONE_CSS template not found');
   process.exit(2);
 }
+const remoteMatch = source.match(/const REMOTE_CSS = `([\s\S]*?)`;/);
+if (!remoteMatch) {
+  console.error('REMOTE_CSS template not found');
+  process.exit(2);
+}
 
 /** Selectors that are allowed without the phone prefix: nodes only created in phone mode. */
 const ALLOWED_GLOBAL = [/^#dsh-ra-stats-pop\b/, /^#dsh-ra-scrim\b/];
 
 const PHONE_PREFIX = 'html[data-ra-layout="phone"]';
-
-const css = match[1].replace(/\/\*[\s\S]*?\*\//g, '');
-const chunks = css.split('}');
+const REMOTE_PREFIX = 'html[data-ra-layout]';
 const leaks = [];
 let checked = 0;
 
@@ -61,22 +64,28 @@ function splitSelectors(text) {
   return out.map((s) => s.trim()).filter(Boolean);
 }
 
-for (const chunk of chunks) {
-  const brace = chunk.indexOf('{');
-  if (brace < 0) continue;
-  const selectorText = chunk.slice(0, brace).trim();
-  if (!selectorText) continue;
-  if (selectorText.startsWith('@media')) continue; // inner rules are checked by their own chunk text
-  const selectors = splitSelectors(selectorText);
-  for (const selector of selectors) {
-    if (selector.startsWith(PHONE_PREFIX)) { checked += 1; continue; }
-    if (ALLOWED_GLOBAL.some((re) => re.test(selector))) { checked += 1; continue; }
-    leaks.push(selector);
+function checkSheet(template, allowed) {
+  const css = template.replace(/\/\*[\s\S]*?\*\//g, '');
+  for (const chunk of css.split('}')) {
+    const brace = chunk.indexOf('{');
+    if (brace < 0) continue;
+    const selectorText = chunk.slice(0, brace).trim();
+    if (!selectorText) continue;
+    if (selectorText.startsWith('@media')) continue; // inner rules are checked by their own chunk text
+    for (const selector of splitSelectors(selectorText)) {
+      if (allowed(selector)) checked += 1;
+      else leaks.push(selector);
+    }
   }
 }
 
+checkSheet(match[1], (selector) => selector.startsWith(PHONE_PREFIX) || ALLOWED_GLOBAL.some((re) => re.test(selector)));
+// Composer chrome intentionally applies to both remote layouts. The attribute
+// is only set by the remote layout controller, never on a local page.
+checkSheet(remoteMatch[1], (selector) => selector.startsWith(REMOTE_PREFIX));
+
 if (leaks.length > 0) {
-  console.error(`phone CSS leaks ${leaks.length} unscoped selector(s):`);
+  console.error(`layout CSS leaks ${leaks.length} unscoped selector(s):`);
   for (const selector of leaks) console.error(`  ${selector}`);
   process.exit(1);
 }
