@@ -675,14 +675,6 @@ html[data-ra-layout="phone"] [data-composer-card] [class*="_primary"]::after {
   inset: -6px;
   border-radius: 999px;
 }
-html[data-ra-layout="phone"] [data-composer-placeholder][data-ra-placeholder-short] {
-  font-size: 0 !important;
-}
-html[data-ra-layout="phone"] [data-composer-placeholder][data-ra-placeholder-short]::before {
-  content: attr(data-ra-short-placeholder);
-  font-size: 16px;
-  line-height: 24px;
-}
 /* Native pickers and menus may extend to the fixed session controls; hide
    those controls while any native overlay is open so they never paint across it. */
 html[data-ra-layout="phone"][data-ra-overlay-open] [data-slot="conversation.header"] header[class*="_header"] [class*="_titleRow"] {
@@ -870,64 +862,6 @@ html[data-ra-layout="phone"] [class*="_4AI11G_label"] {
 }
 `;
 
-    /**
-     * Remote-only composer chrome shared by phone and desktop remote pages.
-     * A single Messenger-style row keeps + at the far left and send at the far
-     * right. The native + listbox already exposes Permission and Model, so the
-     * inline pickers can move behind it without losing either control.
-     */
-    const REMOTE_CSS = `
-html[data-ra-layout] [data-slot="conversation.composer.bar"] [data-composer-card] {
-  display: grid !important;
-  grid-template-columns: auto minmax(0, 1fr) auto !important;
-  align-items: end !important;
-  column-gap: 6px !important;
-  row-gap: 0 !important;
-  padding: 8px 10px !important;
-  border-radius: 28px !important;
-}
-html[data-ra-layout] [data-slot="conversation.composer.bar"] [data-composer-card] > [class*="_row"] {
-  display: contents !important;
-}
-html[data-ra-layout] [data-slot="conversation.composer.bar"] [data-composer-card] [data-input-scroll] {
-  grid-column: 2 !important;
-  grid-row: 1 !important;
-  width: auto !important;
-  min-width: 0 !important;
-  max-width: none !important;
-  align-self: center !important;
-}
-html[data-ra-layout] [data-slot="conversation.composer.bar"] [data-composer-card] [data-composer-input] {
-  padding: 6px 4px !important;
-  min-height: 0 !important;
-}
-html[data-ra-layout] [data-slot="conversation.composer.bar"] [data-composer-card] [class*="_tools"] {
-  grid-column: 1 !important;
-  grid-row: 1 !important;
-  align-self: end !important;
-  flex: 0 0 auto !important;
-  gap: 0 !important;
-}
-html[data-ra-layout] [data-slot="conversation.composer.bar"] [data-composer-card] [class*="_trailing"] {
-  grid-column: 3 !important;
-  grid-row: 1 !important;
-  align-self: end !important;
-  flex: 0 0 auto !important;
-  justify-content: flex-end !important;
-  min-width: 0 !important;
-  gap: 0 !important;
-}
-html[data-ra-layout] [data-slot="conversation.composer.bar"] [data-composer-card] [class*="_primary"] {
-  margin-left: 0 !important;
-  flex: 0 0 auto !important;
-}
-html[data-ra-layout] [data-composer-card] [data-slot="conversation.input.permission"],
-html[data-ra-layout] [data-composer-card] [data-slot="conversation.input.model"],
-html[data-ra-layout] [data-ra-permission] {
-  display: none !important;
-}
-`;
-
     /** 布局变化（手机 ↔ 电脑、横屏 ↔ 竖屏）的订阅者，设置页组件靠它跟着重渲染 */
     const layoutListeners = new Set();
     const subscribeLayout = (fn) => {
@@ -1065,10 +999,7 @@ html[data-ra-layout] [data-ra-permission] {
           tag.dataset.raLayoutCss = LAYOUT_STYLE_ID;
           document.head.appendChild(tag);
         }
-        // Remote composer rules go first. The conservative phone stylesheet uses
-        // a deliberately split template that can end in a partial @media block;
-        // invalid trailing text must not swallow the composer rules.
-        tag.textContent = `${REMOTE_CSS}\n${phoneCss(strong, skip, cut)}`;
+        tag.textContent = phoneCss(strong, skip, cut);
         // 记下当前这份基准内容：弹窗开合后的「重绘兜底」会在这份基准后面追加一个变化的注释，
         // 不记的话它会把上一次的旧样式写回去。
         tag.dataset.raBase = tag.textContent;
@@ -1291,7 +1222,6 @@ html[data-ra-layout] [data-ra-permission] {
           document.documentElement.style.removeProperty('--ra-controls-top');
           document.documentElement.style.removeProperty('--ra-controls-right');
           document.documentElement.style.removeProperty('--ra-controls-width');
-          syncRemoteChrome();
           return;
         }
         // 「左侧栏覆盖」是壁纸引擎自己的开关：它做的就是给 body 挂这个属性，让原生侧栏跟着玻璃配方走
@@ -1324,7 +1254,6 @@ html[data-ra-layout] [data-ra-permission] {
         tagMessageActions();
         syncDockControls();
         syncOverlayChrome();
-        syncRemoteChrome();
         // 侧栏展开（没有 data-sidebar-collapsed）→ 抽屉模式：正文占满宽度，侧栏浮在上面
         const drawer = !frame.hasAttribute('data-sidebar-collapsed');
         const drawerChanged = drawer !== wasDrawer;
@@ -1515,14 +1444,6 @@ html[data-ra-layout] [data-ra-permission] {
         } catch { /* 忽略 */ }
       }
 
-      function markMessageFlow(flow) {
-        flow.setAttribute('data-ra-msg', '');
-        if (!flow.hasAttribute('tabindex')) {
-          flow.setAttribute('data-ra-tabindex', '');
-          flow.setAttribute('tabindex', '0');
-        }
-      }
-
       /** Hide the fixed session-control strip while a native picker/menu overlaps it. */
       function syncOverlayChrome() {
         try {
@@ -1541,38 +1462,12 @@ html[data-ra-layout] [data-ra-permission] {
         } catch { /* 忽略 */ }
       }
 
-      /** Remote composer labels/copy shared by phone and desktop remote pages. */
-      function syncRemoteChrome() {
-        try {
-          const root = document.documentElement;
-          const layout = root.getAttribute('data-ra-layout');
-          if (layout !== 'phone' && layout !== 'desktop') return;
-          const lang = (root.lang || 'en').toLowerCase();
-          const zh = lang.startsWith('zh');
-          const add = document.querySelector('[data-composer-card] [class*="_add"]');
-          if (add) {
-            const label = zh
-              ? '添加文件或运行命令，包括权限和模型'
-              : 'Add files or run commands, including permissions and model';
-            if (add.getAttribute('aria-label') !== label) add.setAttribute('aria-label', label);
-          }
-          const placeholder = document.querySelector('[data-composer-placeholder]');
-          if (placeholder) {
-            // 未选工作区的占位提示属于工作区选择器，不是可输入状态；不要套用短输入占位。
-            const input = document.querySelector('[data-composer-input]');
-            const editable = input !== null
-              && input.getAttribute('data-phase') !== 'inert'
-              && input.getAttribute('contenteditable') !== 'false';
-            const short = editable && layout === 'phone' ? (zh ? '发消息…' : (lang.startsWith('en') ? 'Message…' : '')) : '';
-            if (short) {
-              placeholder.setAttribute('data-ra-short-placeholder', short);
-              placeholder.setAttribute('data-ra-placeholder-short', '');
-            } else {
-              placeholder.removeAttribute('data-ra-placeholder-short');
-              placeholder.removeAttribute('data-ra-short-placeholder');
-            }
-          }
-        } catch { /* 忽略 */ }
+      function markMessageFlow(flow) {
+        flow.setAttribute('data-ra-msg', '');
+        if (!flow.hasAttribute('tabindex')) {
+          flow.setAttribute('data-ra-tabindex', '');
+          flow.setAttribute('tabindex', '0');
+        }
       }
 
       function tagMessageActions() {
@@ -1893,16 +1788,14 @@ html[data-ra-layout] [data-ra-permission] {
         try { clearMessageMarkers(); } catch { /* 忽略 */ }
       }
 
-      /** DOM 变动很密（聊天流式输出），所以合并到 200ms 一次 */
+      /** DOM 变动很密（聊天流式输出），所以合并到 200ms 一次，且只在手机布局下干活 */
       function scheduleSync() {
         if (stopped || raScheduled) return;
-        const layout = document.documentElement.getAttribute('data-ra-layout');
-        if (layout !== 'phone' && layout !== 'desktop') return;
+        if (document.documentElement.getAttribute('data-ra-layout') !== 'phone') return;
         raScheduled = true;
         window.setTimeout(() => {
           raScheduled = false;
-          if (document.documentElement.getAttribute('data-ra-layout') === 'phone') syncDom();
-          else syncRemoteChrome();
+          syncDom();
         }, 200);
       }
 
@@ -1921,7 +1814,6 @@ html[data-ra-layout] [data-ra-permission] {
         const signature = `${strong ? `${layout}:strong` : layout}${suffix}`;
         if (signature === applied) {
           syncDom();
-          syncRemoteChrome();
           return;
         }
         applied = signature;
@@ -1930,7 +1822,6 @@ html[data-ra-layout] [data-ra-permission] {
         else document.documentElement.removeAttribute('data-ra-strong');
         if (layout === 'phone') injectStyle(strong, skip, cut);
         syncDom();
-        syncRemoteChrome();
         // 首次进入手机布局后踢一次重绘：这一步正好是「打开页面就是空白」的现场
         if (layout === 'phone') nudgeRepaint();
         emitLayout();

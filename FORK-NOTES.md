@@ -177,37 +177,23 @@ session cannot choose write access. The fork adds a `Permissions: …` chip in t
 - Verified on the Android 36 emulator: menu shows Read-only / Workspace write / Full access /
   Auto, choosing one changes the chip and the Host's `permission.defaultPreset`.
 
-## Remote composer and phone chrome (2026-12-22)
+## Remote composer and phone chrome (2026-12-22; composer layout reverted 2026-12-23)
 
-- `REMOTE_CSS` in `client.js` is the shared remote-phone + remote-desktop chrome. Its selectors
-  are scoped to `html[data-ra-layout]`; local pages never get that attribute or the style tag.
-  It turns the composer into one grid row (`+` left, input centre, send right) by making the
-  native `.row` wrapper `display: contents`.
-- The inline permission/model slots are hidden only to move their entry points: DSH's own `+`
-  listbox already contains **Permission** and **Model**, and those open the official pickers.
-  Both were exercised on phone and desktop; no settings were changed.
-- Keep `REMOTE_CSS` **before** `phoneCss(...)` in the style tag's text. The conservative
-  `phoneCss` split can end in an incomplete `@media` block on desktop; rules appended after it
-  are swallowed by the CSS parser. `tools/check-phone-css-scope.mjs` now validates both
-  `PHONE_CSS` (phone-scoped) and `REMOTE_CSS` (remote-wide) templates.
-- Phone-only additions in `PHONE_CSS`: single-line header controls moved into the task-progress
-  row and hidden while a native picker overlaps; message action rows hidden with long-press
-  action sheet + swipe-left timestamp; 44px invisible hit areas on `+`/send; short localized
-  phone placeholder for the editable composer; phone draft cap `min(6em, 24dvh)`.
-- `syncRemoteChrome()` runs on both remote layouts (desktop sync is now scheduled too) to update
-  the `+` accessible name and the phone-only short placeholder. It leaves an inert composer
-  alone, so the workspace chooser keeps DSH's own "Choose a workspace to start" instruction
-  instead of rendering a clipped input placeholder on Android WebView. `syncOverlayChrome()`
-  toggles `data-ra-overlay-open` for visible native dialogs/listboxes/menus.
-- Evidence for the change lives in the workspace at
-  `.scratch/remote-access-messenger-composer/` (four required cells, picker routes, gestures,
-  320px and `review-fixes.md`). Mobile evidence is Playwright Chrome at 412×845 touch because
-  the Android emulator was not available. The follow-up Android 1.5.8-local.1 emulator run
-  caught the broken inert placeholder. `.scratch/remote-access-emulator/` holds the before
-  capture, the DevTools probe, and an after capture of the active `Message…` state; the inert
-  chooser guard is covered by the client DOM-stub checks, not by a second real-device capture.
-  The Android native tools handle still overlaps content near the vertical centre of the
-  viewport; that predates the composer change.
+- The experimental single-row composer (`REMOTE_CSS` and `syncRemoteChrome`) was reverted. It
+  hid the inline permission and model controls behind DSH's native `+` menu and moved the `+`
+  button away from the input text's left alignment. Remote pages use DSH's native composer
+  again, so both selectors stay visible on desktop and phone.
+- Keep the phone-only safeguards in `PHONE_CSS`: session header controls sit in the task-progress
+  row and hide while a native picker overlaps; message action rows use the long-press sheet and
+  swipe-left timestamp; `+`/send keep their 32px look with 44px hit areas; draft height is capped
+  at `min(6em, 24dvh)`.
+- `syncOverlayChrome()` toggles `data-ra-overlay-open` for visible native dialogs/listboxes/menus
+  so the fixed session controls do not paint across an open picker.
+- `tools/check-phone-css-scope.mjs` validates only the phone-scoped `PHONE_CSS`. Client tests:
+  62 checks. Host tests: 267 checks.
+- Revert evidence and four-cell captures live at
+  `C:/Workspace/deepseek-harness/.scratch/remote-ui-current/`. Mobile cells use Playwright Chrome
+  at 412×845 touch because the Android emulator was not available.
 
 ## Back gesture verification
 
@@ -234,7 +220,7 @@ C:\Workspace\deepseek-harness\tmp\gradle-8.13\bin\gradle.bat -p android assemble
 
 ```
 node tools/test-remote-access.mjs   # 267 checks
-node tools/test-client.mjs          # 68 checks
+node tools/test-client.mjs          # 62 checks
 node tools/check-config-schema.mjs  # 14 checks
 node tools/check-dsh-compat.mjs     # needs an unpacked DSH runtime
 ```

@@ -395,80 +395,14 @@ check(
   'missing tight-dock percentage rule',
 );
 check(
-  '手机与桌面远程页：输入框收成单行 + / 输入 / 发送三列',
-  phoneSheet.includes('html[data-ra-layout] [data-slot="conversation.composer.bar"] [data-composer-card] { display: grid !important; grid-template-columns: auto minmax(0, 1fr) auto !important; align-items: end !important; column-gap: 6px !important; row-gap: 0 !important; padding: 8px 10px !important; border-radius: 28px !important; }'),
-  'missing single-row composer grid',
-);
-check(
-  '手机与桌面远程页：+ 在输入框最左、发送按钮在最右',
-  phoneSheet.includes('html[data-ra-layout] [data-slot="conversation.composer.bar"] [data-composer-card] [class*="_tools"] { grid-column: 1 !important; grid-row: 1 !important;') && phoneSheet.includes('html[data-ra-layout] [data-slot="conversation.composer.bar"] [data-composer-card] [class*="_trailing"] { grid-column: 3 !important; grid-row: 1 !important;'),
-  'missing grid placement for tools and trailing controls',
-);
-check(
-  '手机与桌面远程页：权限与模型按钮从输入框折回 + 列表',
-  phoneSheet.includes('html[data-ra-layout] [data-composer-card] [data-slot="conversation.input.permission"], html[data-ra-layout] [data-composer-card] [data-slot="conversation.input.model"], html[data-ra-layout] [data-ra-permission] { display: none !important; }'),
-  'missing folded picker rule',
-);
-check(
   '手机布局：+ 与发送按钮保留 32px 外观但拥有 44px 命中区',
   phoneSheet.includes('html[data-ra-layout="phone"] [data-composer-card] [class*="_add"]::after, html[data-ra-layout="phone"] [data-composer-card] [class*="_primary"]::after { content: ""; position: absolute; inset: -6px; border-radius: 999px; }'),
   'missing expanded hit area',
 );
 check(
-  '手机布局：输入框为空时显示较短的本地化占位文案',
-  phoneSheet.includes('html[data-ra-layout="phone"] [data-composer-placeholder][data-ra-placeholder-short]::before { content: attr(data-ra-short-placeholder); font-size: 16px; line-height: 24px; }'),
-  'missing shortened phone placeholder rule',
-);
-check(
   '手机布局：打开原生选择器时隐藏固定的会话控制条，避免覆盖弹层',
   phoneSheet.includes('html[data-ra-layout="phone"][data-ra-overlay-open] [data-slot="conversation.header"] header[class*="_header"] [class*="_titleRow"] { visibility: hidden !important; pointer-events: none !important; }'),
   'missing overlay-controls rule',
-);
-
-function installComposerProbe({ placeholderText, editable, phase }) {
-  const dom = installDom({ width: 390, coarse: true });
-  const placeholder = makeEl('div', { 'data-composer-placeholder': 'true' });
-  placeholder.textContent = placeholderText;
-  const input = makeEl('div', {
-    'data-composer-input': 'true',
-    contenteditable: String(editable),
-    'data-phase': phase,
-  });
-  const baseQuery = globalThis.document.querySelector;
-  globalThis.document.querySelector = (selector) => {
-    if (selector === '[data-composer-placeholder]') return placeholder;
-    if (selector === '[data-composer-input]') return input;
-    return baseQuery(selector);
-  };
-  return { dom, placeholder };
-}
-
-const inertComposer = installComposerProbe({
-  placeholderText: 'Choose a workspace to start',
-  editable: false,
-  phase: 'inert',
-});
-applyWithLayout({ isLoopback: false, remoteLayout: 'phone' });
-await sleep(120);
-check(
-  '手机布局：未选工作区时保留选择器占位提示，不替换成短输入占位',
-  inertComposer.placeholder.getAttribute('data-ra-placeholder-short') === null
-    && inertComposer.placeholder.getAttribute('data-ra-short-placeholder') === null,
-  JSON.stringify([...inertComposer.placeholder._attrs]),
-);
-
-const editableComposer = installComposerProbe({
-  placeholderText: 'Describe what you want to build, / commands, @ files or sessions',
-  editable: true,
-  phase: 'plain',
-});
-applyWithLayout({ isLoopback: false, remoteLayout: 'phone' });
-await sleep(120);
-check(
-  '手机布局：可输入的远程输入框仍使用短占位 Message…',
-  editableComposer.placeholder.getAttribute('data-ra-placeholder-short') === ''
-    && editableComposer.placeholder.getAttribute('data-ra-short-placeholder') === 'Message…',
-  JSON.stringify([...editableComposer.placeholder._attrs]),
 );
 
 const deskDom = installDom({ width: 390, coarse: true });
