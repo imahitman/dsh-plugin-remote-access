@@ -48,3 +48,8 @@ _Avoid_: current permission, session mode
 **Permission affordance**:
 A control that shows or changes permission. Exactly one may be visible per context.
 _Avoid_: permission chip, permission button
+
+**Messenger composer**:
+The remote-only single-row capsule shared by phone and desktop remote pages: blue `+` left,
+left-aligned message text, visible compact permission and model icon buttons, and send at right.
+_Avoid_: compact toolbar, icon row, collapsed toolbar

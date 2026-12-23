@@ -6,9 +6,9 @@ This file defines the target; the companion records the diff.
 
 > **Superseded on 2026-12-22** for the composer, session controls and message actions. Current
 > behavior lives in [`../README.md`](../README.md#手机布局远程ui布局): remote phone and desktop
-> pages keep DSH's native composer with visible permission and model pickers; phone session
-> controls sit beside the task-progress row; message actions use long-press and a left-swipe
-> timestamp. Treat the affected sections below as historical v1.1 decisions.
+> pages share a Messenger-style single-row capsule with visible compact permission/model icons;
+> phone session controls sit beside the task-progress row; message actions use long-press and a
+> left-swipe timestamp. Treat the affected sections below as historical v1.1 decisions.
 
 Evidence tags used below: **[O]** observed in a capture, **[I]** inferred from DOM/code,
 **[U]** unverified.

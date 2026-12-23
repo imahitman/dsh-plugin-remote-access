@@ -177,22 +177,34 @@ session cannot choose write access. The fork adds a `Permissions: …` chip in t
 - Verified on the Android 36 emulator: menu shows Read-only / Workspace write / Full access /
   Auto, choosing one changes the chip and the Host's `permission.defaultPreset`.
 
-## Remote composer and phone chrome (2026-12-22; composer layout reverted 2026-12-23)
+## Remote composer and phone chrome (2026-12-22; Messenger layout 2026-12-23)
 
-- The experimental single-row composer (`REMOTE_CSS` and `syncRemoteChrome`) was reverted. It
-  hid the inline permission and model controls behind DSH's native `+` menu and moved the `+`
-  button away from the input text's left alignment. Remote pages use DSH's native composer
-  again, so both selectors stay visible on desktop and phone.
+- `REMOTE_CSS` in `client.js` is the shared remote-phone + remote-desktop chrome. Its selectors
+  start with `html[data-ra-layout]` (or the phone/desktop variants of that attribute); local
+  pages never get the attribute or style tag. The composer is one rounded capsule: blue `+`
+  on the left, input column next with its text and placeholder left-aligned, then the compact
+  permission and model buttons, then send. The `.row` and `.tools` wrappers use `display: contents`;
+  `.modes` is the third grid column and `.trailing` (model, activity, send) the fourth.
+- Permission and model stay **visible** as 40px icon buttons with 16px brand-blue glyphs. Their
+  lengthy labels, effort text and chevrons are hidden by CSS, their existing `aria-label`
+  remains, and `title` carries the current permission/model text. The `+`, permission and model
+  buttons all open DSH's native menus; none of the picks are reimplemented.
+- `syncRemoteChrome()` runs on both remote layouts. It adds the short `Message` / `发消息`
+  placeholder only to editable inputs and sets the permission title. Inert workspace choosers
+  keep DSH's full prompt. The placeholder box is positioned at left/right 4px to match the
+  input's 6px 4px padding; a 10px native placeholder offset made `Message` sit right of caret.
+  The short replacement does not set a fixed font size: it hides the original glyphs with a
+  transparent text fill and draws the pseudo text from the placeholder's inherited native font
+  and line height, so UI font-size changes reach both equally.
 - Keep the phone-only safeguards in `PHONE_CSS`: session header controls sit in the task-progress
   row and hide while a native picker overlaps; message action rows use the long-press sheet and
-  swipe-left timestamp; `+`/send keep their 32px look with 44px hit areas; draft height is capped
-  at `min(6em, 24dvh)`.
-- `syncOverlayChrome()` toggles `data-ra-overlay-open` for visible native dialogs/listboxes/menus
-  so the fixed session controls do not paint across an open picker.
-- `tools/check-phone-css-scope.mjs` validates only the phone-scoped `PHONE_CSS`. Client tests:
-  62 checks. Host tests: 267 checks.
-- Revert evidence and four-cell captures live at
-  `C:/Workspace/deepseek-harness/.scratch/remote-ui-current/`. Mobile cells use Playwright Chrome
+  swipe-left timestamp; `+`/send keep their 32px look with 44px hit areas that extend outward
+  only (`+` left, send right) so they never intercept input or the model icon; draft height is
+  capped at `min(6em, 24dvh)`. `syncOverlayChrome()` toggles `data-ra-overlay-open` for visible
+  native dialogs/listboxes/menus.
+- `tools/check-phone-css-scope.mjs` validates both `PHONE_CSS` and `REMOTE_CSS`. Client tests:
+  71 checks. Host tests: 267 checks. Four-cell captures and interaction evidence live at
+  `C:/Workspace/deepseek-harness/.scratch/remote-messenger-composer-v2/`. Mobile cells use Playwright Chrome
   at 412×845 touch because the Android emulator was not available.
 
 ## Back gesture verification

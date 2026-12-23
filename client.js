@@ -662,17 +662,24 @@ html[data-ra-layout="phone"] [data-composer-input] {
   overflow-y: auto !important;
   overscroll-behavior: contain;
 }
-/* Keep the 32px circles, but give the two primary composer taps a 44px hit area. */
+/* Keep the 32px circles, but give both primary composer taps a 44px hit area.
+   Extend + left and send right only: the text box and model icon sit against
+   their inner edges in the Messenger grid, so extending inward would steal taps. */
 html[data-ra-layout="phone"] [data-composer-card] [class*="_add"],
 html[data-ra-layout="phone"] [data-composer-card] [class*="_primary"] {
   position: relative !important;
   overflow: visible !important;
 }
-html[data-ra-layout="phone"] [data-composer-card] [class*="_add"]::after,
+html[data-ra-layout="phone"] [data-composer-card] [class*="_add"]::after {
+  content: "";
+  position: absolute;
+  inset: -6px 0 -6px -12px;
+  border-radius: 999px;
+}
 html[data-ra-layout="phone"] [data-composer-card] [class*="_primary"]::after {
   content: "";
   position: absolute;
-  inset: -6px;
+  inset: -6px -12px -6px 0;
   border-radius: 999px;
 }
 /* Native pickers and menus may extend to the fixed session controls; hide
@@ -862,6 +869,136 @@ html[data-ra-layout="phone"] [class*="_4AI11G_label"] {
 }
 `;
 
+    /**
+     * Remote-only composer chrome shared by phone and desktop remote layouts.
+     * One Messenger-style row keeps + inline at the far left, the message text
+     * beside it, and compact permission/model glyphs beside send at the right.
+     */
+    const REMOTE_CSS = `
+html[data-ra-layout] [data-slot="conversation.composer.bar"] [data-composer-card] {
+  display: grid !important;
+  grid-template-columns: auto minmax(0, 1fr) auto auto !important;
+  align-items: center !important;
+  column-gap: 0 !important;
+  row-gap: 0 !important;
+  padding: 8px !important;
+  border-radius: 28px !important;
+}
+html[data-ra-layout] [data-composer-card] > [data-composer-overlay="true"] {
+  grid-column: 1 / -1 !important;
+  grid-row: 1 !important;
+  height: 0 !important;
+}
+html[data-ra-layout] [data-slot="conversation.composer.bar"] [data-composer-card] > [class*="_row"] {
+  display: contents !important;
+}
+html[data-ra-layout] [data-slot="conversation.composer.bar"] [data-composer-card] [data-input-scroll] {
+  grid-column: 2 !important;
+  grid-row: 1 !important;
+  width: auto !important;
+  min-width: 0 !important;
+  max-width: none !important;
+  align-self: center !important;
+}
+html[data-ra-layout] [data-slot="conversation.composer.bar"] [data-composer-card] [data-composer-input] {
+  padding: 6px 4px !important;
+  min-height: 0 !important;
+}
+html[data-ra-layout] [data-slot="conversation.composer.bar"] [data-composer-card] [data-composer-placeholder] {
+  left: 4px !important;
+  right: 4px !important;
+}
+html[data-ra-layout] [data-slot="conversation.composer.bar"] [data-composer-card] [class*="_tools"] {
+  display: contents !important;
+}
+html[data-ra-layout] [data-slot="conversation.composer.bar"] [data-composer-card] [class*="_add"] {
+  grid-column: 1 !important;
+  grid-row: 1 !important;
+  align-self: center !important;
+  width: 32px !important;
+  height: 32px !important;
+  background: transparent !important;
+  color: var(--dsw-alias-state-business-primary, #4176e6) !important;
+  flex: 0 0 auto !important;
+}
+html[data-ra-layout] [data-slot="conversation.composer.bar"] [data-composer-card] [class*="_modes"] {
+  grid-column: 3 !important;
+  grid-row: 1 !important;
+  align-self: center !important;
+  display: flex !important;
+  align-items: center !important;
+  gap: 0 !important;
+  flex: 0 0 auto !important;
+}
+html[data-ra-layout] [data-slot="conversation.composer.bar"] [data-composer-card] [data-slot="conversation.input.permission"] button,
+html[data-ra-layout] [data-slot="conversation.composer.bar"] [data-composer-card] [data-slot="conversation.input.model"] button {
+  width: 40px !important;
+  min-width: 40px !important;
+  height: 40px !important;
+  padding: 0 !important;
+  gap: 0 !important;
+  justify-content: center !important;
+  align-items: center !important;
+  border-radius: 999px !important;
+  background: transparent !important;
+  color: var(--dsw-alias-state-business-primary, #4176e6) !important;
+  flex: 0 0 auto !important;
+}
+html[data-ra-layout] [data-slot="conversation.composer.bar"] [data-composer-card] [data-slot="conversation.input.permission"] button:hover,
+html[data-ra-layout] [data-slot="conversation.composer.bar"] [data-composer-card] [data-slot="conversation.input.model"] button:hover,
+html[data-ra-layout] [data-slot="conversation.composer.bar"] [data-composer-card] [class*="_add"]:hover {
+  background: var(--dsw-alias-interactive-bg-hover, rgba(0, 0, 0, 0.06)) !important;
+}
+html[data-ra-layout] [data-slot="conversation.composer.bar"] [data-composer-card] [data-slot="conversation.input.permission"] button :is([class*="_triggerLabel"], [class*="_chevron"]),
+html[data-ra-layout] [data-slot="conversation.composer.bar"] [data-composer-card] [data-slot="conversation.input.model"] button :is([class*="_triggerLabel"], [class*="_triggerEffort"], [class*="_chevron"]) {
+  display: none !important;
+}
+html[data-ra-layout] [data-slot="conversation.composer.bar"] [data-composer-card] [data-slot="conversation.input.permission"] button [class*="_triggerIcon"],
+html[data-ra-layout] [data-slot="conversation.composer.bar"] [data-composer-card] [data-slot="conversation.input.model"] button [class*="_triggerIcon"] {
+  display: flex !important;
+  width: 16px !important;
+  height: 16px !important;
+  margin: 0 !important;
+  color: inherit !important;
+  opacity: 1 !important;
+}
+html[data-ra-layout] [data-slot="conversation.composer.bar"] [data-composer-card] [class*="_trailing"] {
+  grid-column: 4 !important;
+  grid-row: 1 !important;
+  align-self: center !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: flex-end !important;
+  flex: 0 0 auto !important;
+  min-width: 0 !important;
+  gap: 0 !important;
+}
+html[data-ra-layout] [data-slot="conversation.composer.bar"] [data-composer-card] [class*="_trailing"] [class*="_standardControls"] {
+  width: auto !important;
+  flex: 0 0 auto !important;
+  align-items: center !important;
+  gap: 0 !important;
+}
+html[data-ra-layout] [data-slot="conversation.composer.bar"] [data-composer-card] [class*="_trailing"] [class*="_activity"] {
+  align-items: center !important;
+  gap: 0 !important;
+}
+html[data-ra-layout] [data-slot="conversation.composer.bar"] [data-composer-card] [class*="_primary"] {
+  margin-left: 4px !important;
+  flex: 0 0 auto !important;
+}
+html[data-ra-layout] [data-composer-placeholder][data-ra-placeholder-short] {
+  overflow: hidden !important;
+  white-space: nowrap !important;
+  -webkit-text-fill-color: transparent !important;
+}
+html[data-ra-layout] [data-composer-placeholder][data-ra-placeholder-short]::before {
+  content: attr(data-ra-short-placeholder);
+  white-space: nowrap !important;
+  -webkit-text-fill-color: currentColor !important;
+}
+`;
+
     /** 布局变化（手机 ↔ 电脑、横屏 ↔ 竖屏）的订阅者，设置页组件靠它跟着重渲染 */
     const layoutListeners = new Set();
     const subscribeLayout = (fn) => {
@@ -999,7 +1136,7 @@ html[data-ra-layout="phone"] [class*="_4AI11G_label"] {
           tag.dataset.raLayoutCss = LAYOUT_STYLE_ID;
           document.head.appendChild(tag);
         }
-        tag.textContent = phoneCss(strong, skip, cut);
+        tag.textContent = `${REMOTE_CSS}\n${phoneCss(strong, skip, cut)}`;
         // 记下当前这份基准内容：弹窗开合后的「重绘兜底」会在这份基准后面追加一个变化的注释，
         // 不记的话它会把上一次的旧样式写回去。
         tag.dataset.raBase = tag.textContent;
@@ -1222,6 +1359,7 @@ html[data-ra-layout="phone"] [class*="_4AI11G_label"] {
           document.documentElement.style.removeProperty('--ra-controls-top');
           document.documentElement.style.removeProperty('--ra-controls-right');
           document.documentElement.style.removeProperty('--ra-controls-width');
+          syncRemoteChrome();
           return;
         }
         // 「左侧栏覆盖」是壁纸引擎自己的开关：它做的就是给 body 挂这个属性，让原生侧栏跟着玻璃配方走
@@ -1254,6 +1392,7 @@ html[data-ra-layout="phone"] [class*="_4AI11G_label"] {
         tagMessageActions();
         syncDockControls();
         syncOverlayChrome();
+        syncRemoteChrome();
         // 侧栏展开（没有 data-sidebar-collapsed）→ 抽屉模式：正文占满宽度，侧栏浮在上面
         const drawer = !frame.hasAttribute('data-sidebar-collapsed');
         const drawerChanged = drawer !== wasDrawer;
@@ -1459,6 +1598,41 @@ html[data-ra-layout="phone"] [class*="_4AI11G_label"] {
           }
           if (open) root.setAttribute('data-ra-overlay-open', '');
           else root.removeAttribute('data-ra-overlay-open');
+        } catch { /* 忽略 */ }
+      }
+
+      /**
+       * Remote-only composer details: a short placeholder on both remote layouts
+       * and a tooltip for the compact permission glyph. Leave the inert workspace
+       * chooser on DSH's full prompt.
+       */
+      function syncRemoteChrome() {
+        try {
+          const root = document.documentElement;
+          const layout = root.getAttribute('data-ra-layout');
+          if (layout !== 'phone' && layout !== 'desktop') return;
+          const lang = (root.lang || 'en').toLowerCase();
+          const zh = lang.startsWith('zh');
+          const permission = document.querySelector('[data-composer-card] [data-slot="conversation.input.permission"] button');
+          if (permission) {
+            const label = permission.getAttribute('aria-label');
+            if (label && permission.getAttribute('title') !== label) permission.setAttribute('title', label);
+          }
+          const placeholder = document.querySelector('[data-composer-placeholder]');
+          if (placeholder) {
+            const input = document.querySelector('[data-composer-input]');
+            const editable = input !== null
+              && input.getAttribute('data-phase') !== 'inert'
+              && input.getAttribute('contenteditable') !== 'false';
+            const short = editable ? (zh ? '发消息' : (lang.startsWith('en') ? 'Message' : '')) : '';
+            if (short) {
+              placeholder.setAttribute('data-ra-short-placeholder', short);
+              placeholder.setAttribute('data-ra-placeholder-short', '');
+            } else {
+              placeholder.removeAttribute('data-ra-placeholder-short');
+              placeholder.removeAttribute('data-ra-short-placeholder');
+            }
+          }
         } catch { /* 忽略 */ }
       }
 
@@ -1791,11 +1965,13 @@ html[data-ra-layout="phone"] [class*="_4AI11G_label"] {
       /** DOM 变动很密（聊天流式输出），所以合并到 200ms 一次，且只在手机布局下干活 */
       function scheduleSync() {
         if (stopped || raScheduled) return;
-        if (document.documentElement.getAttribute('data-ra-layout') !== 'phone') return;
+        const layout = document.documentElement.getAttribute('data-ra-layout');
+        if (layout !== 'phone' && layout !== 'desktop') return;
         raScheduled = true;
         window.setTimeout(() => {
           raScheduled = false;
-          syncDom();
+          if (document.documentElement.getAttribute('data-ra-layout') === 'phone') syncDom();
+          else syncRemoteChrome();
         }, 200);
       }
 
@@ -1814,6 +1990,7 @@ html[data-ra-layout="phone"] [class*="_4AI11G_label"] {
         const signature = `${strong ? `${layout}:strong` : layout}${suffix}`;
         if (signature === applied) {
           syncDom();
+          syncRemoteChrome();
           return;
         }
         applied = signature;
@@ -1822,6 +1999,7 @@ html[data-ra-layout="phone"] [class*="_4AI11G_label"] {
         else document.documentElement.removeAttribute('data-ra-strong');
         if (layout === 'phone') injectStyle(strong, skip, cut);
         syncDom();
+        syncRemoteChrome();
         // 首次进入手机布局后踢一次重绘：这一步正好是「打开页面就是空白」的现场
         if (layout === 'phone') nudgeRepaint();
         emitLayout();

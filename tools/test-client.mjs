@@ -396,13 +396,101 @@ check(
 );
 check(
   '手机布局：+ 与发送按钮保留 32px 外观但拥有 44px 命中区',
-  phoneSheet.includes('html[data-ra-layout="phone"] [data-composer-card] [class*="_add"]::after, html[data-ra-layout="phone"] [data-composer-card] [class*="_primary"]::after { content: ""; position: absolute; inset: -6px; border-radius: 999px; }'),
-  'missing expanded hit area',
+  phoneSheet.includes('html[data-ra-layout="phone"] [data-composer-card] [class*="_add"]::after { content: ""; position: absolute; inset: -6px 0 -6px -12px; border-radius: 999px; }') &&
+    phoneSheet.includes('html[data-ra-layout="phone"] [data-composer-card] [class*="_primary"]::after { content: ""; position: absolute; inset: -6px -12px -6px 0; border-radius: 999px; }'),
+  'missing asymmetric 44px hit areas that avoid input/model overlap',
 );
 check(
   '手机布局：打开原生选择器时隐藏固定的会话控制条，避免覆盖弹层',
   phoneSheet.includes('html[data-ra-layout="phone"][data-ra-overlay-open] [data-slot="conversation.header"] header[class*="_header"] [class*="_titleRow"] { visibility: hidden !important; pointer-events: none !important; }'),
   'missing overlay-controls rule',
+);
+check(
+  '远程输入框：手机与远程电脑共用单行胶囊，+、输入、权限/模型、发送各占一列',
+  phoneSheet.includes('grid-template-columns: auto minmax(0, 1fr) auto auto !important;') &&
+    phoneSheet.includes('[class*="_tools"] { display: contents !important; }') &&
+    phoneSheet.includes('[class*="_modes"] { grid-column: 3 !important;') &&
+    phoneSheet.includes('[class*="_trailing"] { grid-column: 4 !important;'),
+  'missing Messenger-style grid placement',
+);
+check(
+  '远程输入框：权限和模型保留为可见的紧凑图标按钮（不是 display:none）',
+  phoneSheet.includes('[data-slot="conversation.input.permission"] button, html[data-ra-layout] [data-slot="conversation.composer.bar"] [data-composer-card] [data-slot="conversation.input.model"] button { width: 40px !important; min-width: 40px !important; height: 40px !important;') &&
+    !phoneSheet.includes('html[data-ra-layout] [data-composer-card] [data-slot="conversation.input.permission"], html[data-ra-layout] [data-composer-card] [data-slot="conversation.input.model"], html[data-ra-layout] [data-ra-permission] { display: none !important; }') &&
+    phoneSheet.includes('[class*="_triggerIcon"], html[data-ra-layout] [data-slot="conversation.composer.bar"] [data-composer-card] [data-slot="conversation.input.model"] button [class*="_triggerIcon"] { display: flex !important;'),
+  'missing visible compact picker rules',
+);
+check(
+  '远程输入框：占位文字与可输入文字左缘一致',
+  phoneSheet.includes('[data-composer-placeholder] { left: 4px !important; right: 4px !important; }') &&
+    phoneSheet.includes('[data-composer-input] { padding: 6px 4px !important; min-height: 0 !important; }'),
+  'missing aligned placeholder rules',
+);
+check(
+  '远程输入框：手机与远程电脑都用短占位，且不覆盖不可输入的工作区选择器',
+  phoneSheet.includes('[data-composer-placeholder][data-ra-placeholder-short]::before { content: attr(data-ra-short-placeholder); white-space: nowrap !important; -webkit-text-fill-color: currentColor !important; }') &&
+    phoneSheet.includes('[data-composer-placeholder][data-ra-placeholder-short] { overflow: hidden !important; white-space: nowrap !important; -webkit-text-fill-color: transparent !important; }'),
+  'missing short placeholder rules',
+);
+check(
+  '远程输入框：短占位沿用输入框字号和行高，不写死 14px/16px/24px',
+  !phoneSheet.includes('data-ra-placeholder-short] { font-size: 0 !important; }') &&
+    !/data-ra-placeholder-short\]::before \{ content: attr\(data-ra-short-placeholder\); (?:font-size|line-height):/.test(phoneSheet),
+  'short placeholder still hardcodes a font size',
+);
+
+function installComposerProbe({ placeholderText, editable, phase, lang = 'en' }) {
+  const dom = installDom({ width: 390, coarse: true });
+  dom.html.lang = lang;
+  const input = makeEl('div', {
+    'data-composer-input': 'true',
+    contenteditable: String(editable),
+    'data-phase': phase,
+  });
+  const placeholder = makeEl('div', { 'data-composer-placeholder': 'true' });
+  placeholder.textContent = placeholderText;
+  const permission = makeEl('button', { 'aria-label': 'Access mode, current: Workspace Write' });
+  const baseQuery = globalThis.document.querySelector;
+  globalThis.document.querySelector = (selector) => {
+    if (selector === '[data-composer-placeholder]') return placeholder;
+    if (selector === '[data-composer-input]') return input;
+    if (selector === '[data-composer-card] [data-slot="conversation.input.permission"] button') return permission;
+    return baseQuery(selector);
+  };
+  return { dom, placeholder, permission };
+}
+
+for (const remoteLayout of ['phone', 'desktop']) {
+  const probe = installComposerProbe({ placeholderText: 'Describe what you want to build, / commands, @ files or sessions', editable: true, phase: 'plain' });
+  applyWithLayout({ isLoopback: false, remoteLayout });
+  await sleep(120);
+  check(
+    `远程输入框：${remoteLayout} 可输入状态显示短占位并给权限图标加悬停提示`,
+    probe.placeholder.getAttribute('data-ra-short-placeholder') === 'Message' &&
+      probe.placeholder.getAttribute('data-ra-placeholder-short') === '' &&
+      probe.permission.getAttribute('title') === 'Access mode, current: Workspace Write',
+    JSON.stringify([...probe.placeholder._attrs]),
+  );
+}
+
+const inertComposer = installComposerProbe({ placeholderText: 'Choose a workspace to start', editable: false, phase: 'inert' });
+applyWithLayout({ isLoopback: false, remoteLayout: 'phone' });
+await sleep(120);
+check(
+  '远程输入框：未选工作区时保留原选择器占位，不替换成 Message',
+  inertComposer.placeholder.getAttribute('data-ra-placeholder-short') === null &&
+    inertComposer.placeholder.getAttribute('data-ra-short-placeholder') === null &&
+    inertComposer.placeholder.textContent === 'Choose a workspace to start',
+  JSON.stringify([...inertComposer.placeholder._attrs]),
+);
+
+const zhComposer = installComposerProbe({ placeholderText: '描述你想构建的内容', editable: true, phase: 'plain', lang: 'zh-CN' });
+applyWithLayout({ isLoopback: false, remoteLayout: 'phone' });
+await sleep(120);
+check(
+  '远程输入框：中文短占位为 发消息',
+  zhComposer.placeholder.getAttribute('data-ra-short-placeholder') === '发消息',
+  JSON.stringify([...zhComposer.placeholder._attrs]),
 );
 
 const deskDom = installDom({ width: 390, coarse: true });

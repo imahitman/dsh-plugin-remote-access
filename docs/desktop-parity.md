@@ -5,11 +5,13 @@ The phone-only CSS must never reach the local desktop page. Two guards enforce t
 1. **Runtime** — `startLayoutController` returns a no-op for loopback pages, so local pages get
    neither `data-ra-layout` nor the layout `<style>`. Phone-only rules match
    `html[data-ra-layout="phone"]`.
-2. **Static** — `node tools/check-phone-css-scope.mjs` parses the `PHONE_CSS` template in `client.js`:
+2. **Static** — `node tools/check-phone-css-scope.mjs` parses the `PHONE_CSS` and `REMOTE_CSS`
+   templates in `client.js`:
    - `PHONE_CSS` selectors must start with `html[data-ra-layout="phone"]`. The only exceptions
      are nodes created solely in phone mode: `#dsh-ra-stats-pop` and `#dsh-ra-scrim`.
-   - Remote desktop pages keep the native DSH composer and pickers; the failed single-row
-     composer and its remote-wide stylesheet were reverted.
+   - `REMOTE_CSS` selectors must start with `html[data-ra-layout`. They intentionally style
+     remote pages in both phone and desktop layouts, including the shared Messenger-style
+     composer. Local pages never get that attribute or the injected style tag.
 
 Run the static check after touching `client.js`:
 
