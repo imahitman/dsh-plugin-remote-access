@@ -372,7 +372,7 @@ check(
 check(
   '手机布局：侧栏按钮在顶端栏内垂直居中',
   phoneSheet.includes('html[data-ra-layout="phone"]:has(.astb-bar) [data-shell-leading] { top: 3px !important; left: 8px !important; }') &&
-    phoneSheet.includes('html[data-ra-layout="phone"][data-ra-topbar] [data-shell-leading] { top: calc(6px + env(safe-area-inset-top, 0px)) !important; left: calc(10px + env(safe-area-inset-left, 0px)) !important; }'),
+    phoneSheet.includes('html[data-ra-layout="phone"][data-ra-topbar] [data-shell-leading] { top: calc(6px + env(safe-area-inset-top, 0px)) !important; left: calc(10px + env(safe-area-inset-left, 0px)) !important; z-index: 26 !important; }'),
   'missing top-aligned shell-leading rule',
 );
 check(
@@ -409,6 +409,7 @@ check(
 check(
   '手机布局：全宽顶端栏显示工作区与会话名，并按安全区和栏高留出滚动空间',
   phoneSheet.includes('html[data-ra-layout="phone"] #dsh-ra-topbar {') &&
+    phoneSheet.includes('#dsh-ra-topbar .dsh-ra-topbar-folder { flex: 0 0 auto; min-width: 0; max-width: min(56%, 180px); overflow: hidden; text-overflow: ellipsis; font-weight: 600; }') &&
     phoneSheet.includes('html[data-ra-layout="phone"][data-ra-topbar] [data-slot="conversation.header"] header[class*="_header"] [class*="_headerCorner"] button { position: fixed !important;') &&
     phoneSheet.includes('html[data-ra-layout="phone"][data-ra-topbar] [data-conversation-scroll] { padding-top: env(safe-area-inset-top, 0px) !important; }') &&
     phoneSheet.includes('html[data-ra-layout="phone"][data-ra-topbar][data-ra-dock-controls] [data-conversation-scroll] { padding-top: calc(40px + env(safe-area-inset-top, 0px)) !important; }') &&

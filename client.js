@@ -577,9 +577,9 @@ html[data-ra-layout="phone"] #dsh-ra-topbar {
 }
 html[data-ra-layout="phone"] #dsh-ra-topbar[hidden] { display: none !important; }
 html[data-ra-layout="phone"] #dsh-ra-topbar .dsh-ra-topbar-folder {
-  flex: 0 1 auto;
+  flex: 0 0 auto;
   min-width: 0;
-  max-width: 42%;
+  max-width: min(56%, 180px);
   overflow: hidden;
   text-overflow: ellipsis;
   font-weight: 600;
@@ -673,6 +673,8 @@ html[data-ra-layout="phone"]:has(.astb-bar) [data-shell-leading] {
 html[data-ra-layout="phone"][data-ra-topbar] [data-shell-leading] {
   top: calc(6px + env(safe-area-inset-top, 0px)) !important;
   left: calc(10px + env(safe-area-inset-left, 0px)) !important;
+  /* The bar is a fixed opaque layer above the shell; the opener must paint above it. */
+  z-index: 26 !important;
 }
 html[data-ra-layout="phone"]:has(.astb-controls)[data-ra-dock-controls] [data-slot="conversation.header"] header[class*="_header"] {
   position: absolute !important;
