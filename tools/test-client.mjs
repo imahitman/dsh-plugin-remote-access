@@ -413,6 +413,17 @@ check(
   'missing centered hero worktree-options rules',
 );
 check(
+  '手机布局：worktree 上下文徽标居中放在标题上方',
+  phoneSheet.includes('html[data-ra-layout="phone"] [data-worktree-hero-host] { visibility: hidden !important; }') &&
+    phoneSheet.includes('html[data-ra-layout="phone"][data-ra-hero-badge] [data-worktree-hero-host] { visibility: visible !important; left: var(--ra-hero-badge-left, 50%) !important; top: var(--ra-hero-badge-top, 0px) !important; }') &&
+    fs.readFileSync(clientPath, 'utf8').includes('function syncHeroBadge()') &&
+    fs.readFileSync(clientPath, 'utf8').includes('function scheduleHeroBadgeFrame()') &&
+    fs.readFileSync(clientPath, 'utf8').includes('function onHeroBadgeScroll()') &&
+    fs.readFileSync(clientPath, 'utf8').includes("const headline = stack?.querySelector('[class*=\"_headline\"]');") &&
+    /syncTopbar\(\);\s+syncHeroBadge\(\);/.test(fs.readFileSync(clientPath, 'utf8')),
+  'missing centered worktree-badge rules or sync',
+);
+check(
   '手机布局：全宽顶端栏显示工作区与会话名，并按安全区和栏高留出滚动空间',
   phoneSheet.includes('html[data-ra-layout="phone"] #dsh-ra-topbar {') &&
     phoneSheet.includes('background: light-dark(') &&

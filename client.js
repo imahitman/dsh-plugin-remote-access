@@ -571,6 +571,17 @@ html[data-ra-layout="phone"] [class*="_heroWorkspaceRow"] [data-forge-worktree] 
   width: auto !important;
   max-width: 100% !important;
 }
+/* clutch-dsh-worktree portals its worktree-context pill beside the headline.
+   On phones that lands as a floating right-aligned chip. Put the plugin's
+   badge centered above the title instead, using coordinates from syncHeroBadge. */
+html[data-ra-layout="phone"] [data-worktree-hero-host] {
+  visibility: hidden !important;
+}
+html[data-ra-layout="phone"][data-ra-hero-badge] [data-worktree-hero-host] {
+  visibility: visible !important;
+  left: var(--ra-hero-badge-left, 50%) !important;
+  top: var(--ra-hero-badge-top, 0px) !important;
+}
 /* 手机顶端栏：贴满屏幕、无圆角，工作区/会话名居中偏左，两侧是侧栏与右栏按钮。 */
 html[data-ra-layout="phone"] #dsh-ra-topbar {
   position: fixed;
@@ -1486,6 +1497,7 @@ html[data-ra-layout] [data-composer-placeholder][data-ra-placeholder-short]::bef
         if (stopped) return;
         const phone = document.documentElement.getAttribute('data-ra-layout') === 'phone';
         syncTopbar();
+        syncHeroBadge();
         if (!phone) {
           document.documentElement.removeAttribute('data-ra-drawer');
           // 退出手机布局时把借来的玻璃属性还回去，别把本机的原生侧栏观感改了
@@ -1745,7 +1757,10 @@ html[data-ra-layout] [data-composer-placeholder][data-ra-placeholder-short]::bef
           if (!composerResizeObserver) {
             composerResizeObserver = new ResizeObserver(() => {
               if (stopped) return;
-              if (document.documentElement.getAttribute('data-ra-layout') === 'phone') syncDockControls();
+              if (document.documentElement.getAttribute('data-ra-layout') === 'phone') {
+                syncDockControls();
+                syncHeroBadge();
+              }
             });
           }
           composerResizeObserver.observe(stack);
@@ -1850,6 +1865,96 @@ html[data-ra-layout] [data-composer-placeholder][data-ra-placeholder-short]::bef
             else topbar.removeAttribute('hidden');
           }
         } catch { /* 顶栏只是附加信息，失败不影响会话 */ }
+      }
+
+      function clearHeroBadge() {
+        try {
+          const root = document.documentElement;
+          root.removeAttribute('data-ra-hero-badge');
+          root.style.removeProperty('--ra-hero-badge-left');
+          root.style.removeProperty('--ra-hero-badge-top');
+        } catch { /* 忽略 */ }
+      }
+
+      let heroBadgeHost = null;
+      let heroBadgeObserver = null;
+      let heroBadgeResizeObserver = null;
+      let heroBadgeFrame = 0;
+
+      function scheduleHeroBadgeFrame() {
+        if (stopped || heroBadgeFrame) return;
+        if (document.documentElement.getAttribute('data-ra-layout') !== 'phone') return;
+        heroBadgeFrame = window.requestAnimationFrame(() => {
+          heroBadgeFrame = 0;
+          if (stopped) return;
+          syncHeroBadge();
+        });
+      }
+
+      function releaseHeroBadgeHost() {
+        try { heroBadgeObserver?.disconnect(); } catch { /* 忽略 */ }
+        try { heroBadgeResizeObserver?.disconnect(); } catch { /* 忽略 */ }
+        heroBadgeObserver = null;
+        heroBadgeResizeObserver = null;
+        heroBadgeHost = null;
+      }
+
+      function attachHeroBadgeHost(host) {
+        if (heroBadgeHost === host) return;
+        releaseHeroBadgeHost();
+        heroBadgeHost = host;
+        try {
+          heroBadgeObserver = new MutationObserver(() => scheduleHeroBadgeFrame());
+          heroBadgeObserver.observe(host, { attributes: true, attributeFilter: ['style', 'class'], childList: true, characterData: true, subtree: true });
+        } catch { heroBadgeObserver = null; }
+        try {
+          heroBadgeResizeObserver = new ResizeObserver(() => scheduleHeroBadgeFrame());
+          heroBadgeResizeObserver.observe(host);
+        } catch { heroBadgeResizeObserver = null; }
+      }
+
+      function onHeroBadgeScroll() {
+        if (stopped || document.documentElement.getAttribute('data-ra-layout') !== 'phone') return;
+        if (heroBadgeHost?.isConnected) scheduleHeroBadgeFrame();
+      }
+
+      /**
+       * The worktree plugin positions its hero context pill beside the headline.
+       * On phones there is no room there, so it floats to the right above the
+       * centered controls. Center that same portaled node above the headline
+       * instead; the plugin keeps ownership of its content and hover card.
+       * CSS hides the host until data-ra-hero-badge confirms a valid position.
+       */
+      function syncHeroBadge() {
+        try {
+          const root = document.documentElement;
+          if (root.getAttribute('data-ra-layout') !== 'phone') { clearHeroBadge(); return; }
+          const host = document.querySelector('[data-worktree-hero-host]');
+          if (!host) { releaseHeroBadgeHost(); clearHeroBadge(); return; }
+          attachHeroBadgeHost(host);
+          const stack = document.querySelector('[class*="_composerHero"]');
+          const headline = stack?.querySelector('[class*="_headline"]');
+          const frame = host?.offsetParent;
+          if (!stack || !headline || !(frame instanceof HTMLElement)) { clearHeroBadge(); return; }
+          const hostRect = host.getBoundingClientRect();
+          const stackRect = stack.getBoundingClientRect();
+          const headlineRect = headline.getBoundingClientRect();
+          const frameRect = frame.getBoundingClientRect();
+          if (!(hostRect.width > 16 && hostRect.height > 8 && stackRect.width > 16 && headlineRect.height > 0)) {
+            clearHeroBadge();
+            return;
+          }
+          const left = stackRect.left - frameRect.left + (stackRect.width - hostRect.width) / 2;
+          const top = headlineRect.top - frameRect.top - hostRect.height - 6;
+          const topbarBottom = document.getElementById('dsh-ra-topbar')?.getBoundingClientRect().bottom || 0;
+          if (left < 4 || left + hostRect.width > frameRect.width - 4 || top < topbarBottom + 6) {
+            clearHeroBadge();
+            return;
+          }
+          root.style.setProperty('--ra-hero-badge-left', `${left.toFixed(1)}px`);
+          root.style.setProperty('--ra-hero-badge-top', `${top.toFixed(1)}px`);
+          if (!root.hasAttribute('data-ra-hero-badge')) root.setAttribute('data-ra-hero-badge', '');
+        } catch { clearHeroBadge(); }
       }
 
       /**
@@ -2468,6 +2573,13 @@ html[data-ra-layout] [data-composer-placeholder][data-ra-placeholder-short]::bef
           if (stopped) return;
           for (const record of records) {
             if (record.type === 'attributes') { syncDom(); return; }
+            for (const node of [...record.addedNodes, ...record.removedNodes]) {
+              if (node.nodeType !== 1) continue;
+              if (node.matches?.('[data-worktree-hero-host]') || node.querySelector?.('[data-worktree-hero-host]')) {
+                scheduleHeroBadgeFrame();
+                break;
+              }
+            }
           }
           scheduleSync();
         });
@@ -2479,6 +2591,7 @@ html[data-ra-layout] [data-composer-placeholder][data-ra-placeholder-short]::bef
           attributeFilter: ['data-sidebar-collapsed'],
         });
       } catch { /* 观察不了就退化成「只在进页面时算一次」 */ }
+      try { document.addEventListener('scroll', onHeroBadgeScroll, true); } catch { /* 忽略 */ }
       const onComposerInput = (event) => {
         if (stopped) return;
         const target = event?.target;
@@ -2913,8 +3026,13 @@ html[data-ra-layout] [data-composer-placeholder][data-ra-placeholder-short]::bef
         } catch { /* 忽略 */ }
         try { observer?.disconnect(); } catch { /* 忽略 */ }
         try { composerResizeObserver?.disconnect(); } catch { /* 忽略 */ }
+        try { if (heroBadgeFrame) window.cancelAnimationFrame(heroBadgeFrame); } catch { /* 忽略 */ }
+        heroBadgeFrame = 0;
+        releaseHeroBadgeHost();
+        try { document.removeEventListener('scroll', onHeroBadgeScroll, true); } catch { /* 忽略 */ }
         try { topbar?.remove(); } catch { /* 忽略 */ }
         try { document.documentElement.removeAttribute('data-ra-topbar'); } catch { /* 忽略 */ }
+        clearHeroBadge();
         topbar = null;
         topbarFolder = null;
         topbarSep = null;
