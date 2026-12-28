@@ -31,7 +31,14 @@ Start here when you need to find what this project is or why something behaves t
 - The phone layout targets **portrait only**; landscape is out of scope by decision.
 - Compact chrome: session tabs stay with a top-aligned sidebar opener; the DSH session
   header is out of the flow and its controls sit beside the task-progress row above the
-  composer (fallback: a slim row above the composer).
+  composer (fallback: a slim row above the composer). Mode/branch labels are not part of
+  that control row, and QoL's previous/next-message arrows are hidden on narrow phones.
+- A full-width 40px phone top bar holds the sidebar opener, the active workspace/folder
+  and chat names, and the right-sidebar button. Session statistics, panel, Dashboard
+  and More stay above the composer. The bar and scroll compensation include the top safe
+  area, and only activate when the QoL session bar or a blank new-chat header is present.
+- Feedback and Sign out live in the sidebar footer next to Settings, so account actions do
+  not take space in the phone session-control row.
 - Notifications use three channels: `DSH watching` (silent, can be muted), `Waiting for you`,
   `Task finished`.
 - Remote phone **and desktop** pages share a Messenger-style single-row capsule: blue `+` on the

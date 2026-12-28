@@ -541,6 +541,86 @@ html[data-ra-layout="phone"] [data-slot="conversation.composer.bar"] [class*="_p
   margin-left: auto !important;
   flex: 0 0 auto !important;
 }
+/* The new-chat workspace row also carries the agent picker, branch picker and
+   worktree toggle. At 320px they exceed one line; wrap the trailing options
+   beneath the workspace and agent pickers instead of clipping the row. */
+html[data-ra-layout="phone"] [class*="_heroWorkspaceRow"] {
+  flex-wrap: wrap !important;
+  justify-content: center !important;
+  row-gap: 4px !important;
+  max-width: 100% !important;
+  box-sizing: border-box !important;
+}
+/* 手机顶端栏：贴满屏幕、无圆角，工作区/会话名居中偏左，两侧是侧栏与右栏按钮。 */
+html[data-ra-layout="phone"] #dsh-ra-topbar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: calc(40px + env(safe-area-inset-top, 0px));
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: env(safe-area-inset-top, 0px) calc(44px + env(safe-area-inset-right, 0px)) 0 calc(48px + env(safe-area-inset-left, 0px));
+  border: 0;
+  border-bottom: 1px solid var(--dsw-alias-border-l3, rgba(127, 127, 127, 0.25));
+  border-radius: 0;
+  background: color-mix(in srgb, var(--dsw-alias-bg-layer-1, #fff) 96%, var(--dsw-alias-label-primary, #000));
+  color: var(--dsw-alias-label-primary, CanvasText);
+  font-size: 13px;
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  z-index: 24;
+  pointer-events: none;
+}
+html[data-ra-layout="phone"] #dsh-ra-topbar[hidden] { display: none !important; }
+html[data-ra-layout="phone"] #dsh-ra-topbar .dsh-ra-topbar-folder {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 42%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 600;
+}
+html[data-ra-layout="phone"] #dsh-ra-topbar .dsh-ra-topbar-sep {
+  flex: 0 0 auto;
+  opacity: 0.42;
+}
+html[data-ra-layout="phone"] #dsh-ra-topbar .dsh-ra-topbar-chat {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--dsw-alias-label-secondary, currentColor);
+  opacity: 0.82;
+}
+/* The real corner button lives in the header, so the header must paint above
+   the top-bar background for that button to remain visible. */
+html[data-ra-layout="phone"][data-ra-topbar] [data-slot="conversation.header"] header[class*="_header"] {
+  position: relative !important;
+  z-index: 26 !important;
+}
+/* Keep DSH's real right-sidebar button, but dock it inside the short top bar
+   instead of the session-control strip above the composer. */
+html[data-ra-layout="phone"][data-ra-topbar] [data-slot="conversation.header"] header[class*="_header"] [class*="_headerCorner"] button {
+  position: fixed !important;
+  top: calc(6px + env(safe-area-inset-top, 0px)) !important;
+  right: calc(10px + env(safe-area-inset-right, 0px)) !important;
+  left: auto !important;
+  width: 28px !important;
+  height: 28px !important;
+  margin: 0 !important;
+  z-index: 26 !important;
+  pointer-events: auto !important;
+}
+html[data-ra-layout="phone"][data-ra-topbar] [data-conversation-scroll] {
+  padding-top: env(safe-area-inset-top, 0px) !important;
+}
+html[data-ra-layout="phone"][data-ra-topbar][data-ra-dock-controls] [data-conversation-scroll] {
+  padding-top: calc(40px + env(safe-area-inset-top, 0px)) !important;
+}
 
 /* 顶栏：保留会话页签，去掉标题文字与 Chat/Trajectory 那一行（2026-11-07 决定）。
    标题和页签说的是同一件事；Chat/Trajectory 这一行在手机上用得少。
@@ -590,13 +670,17 @@ html[data-ra-layout="phone"]:has(.astb-bar) [data-shell-leading] {
   top: 3px !important;
   left: 8px !important;
 }
+html[data-ra-layout="phone"][data-ra-topbar] [data-shell-leading] {
+  top: calc(6px + env(safe-area-inset-top, 0px)) !important;
+  left: calc(10px + env(safe-area-inset-left, 0px)) !important;
+}
 html[data-ra-layout="phone"]:has(.astb-controls)[data-ra-dock-controls] [data-slot="conversation.header"] header[class*="_header"] {
   position: absolute !important;
   top: 0 !important; left: 0 !important; right: 0 !important;
   height: 0 !important; min-height: 0 !important;
   padding: 0 !important; margin: 0 !important; border: 0 !important;
   overflow: visible !important; display: block !important;
-  z-index: 12 !important; pointer-events: none !important;
+  z-index: 26 !important; pointer-events: none !important;
 }
 html[data-ra-layout="phone"]:has(.astb-controls)[data-ra-dock-controls] [data-slot="conversation.header"] header[class*="_header"] [class*="_headerLeading"],
 html[data-ra-layout="phone"]:has(.astb-controls)[data-ra-dock-controls] [data-slot="conversation.header"] header[class*="_header"] [class*="_tabs"] {
@@ -623,7 +707,14 @@ html[data-ra-layout="phone"]:has(.astb-controls)[data-ra-dock-controls] [data-sl
 }
 html[data-ra-layout="phone"]:has(.astb-controls)[data-ra-dock-controls] [data-slot="conversation.header"] header[class*="_header"] [class*="_headerActions"] {
   display: flex !important; align-items: center !important; width: auto !important; height: 28px !important;
+  flex: 0 0 auto !important; min-width: 0 !important;
   margin: 0 !important; padding: 0 !important; overflow: visible !important;
+}
+/* Slots inside headerActions carry labels such as the agent mode and current
+   branch. They are not controls, and keeping them widens the session-control
+   strip until the task progress bar collapses to its minimum width. */
+html[data-ra-layout="phone"]:has(.astb-controls)[data-ra-dock-controls] [data-slot="conversation.header"] header[class*="_header"] [class*="_headerActions"] > :not([data-ra-stats]) {
+  display: none !important;
 }
 html[data-ra-layout="phone"]:has(.astb-controls)[data-ra-dock-controls] [data-slot="conversation.header"] header[class*="_header"] [data-ra-stats] {
   width: 26px !important; height: 26px !important; margin: 0 2px !important; border: 0 !important;
@@ -633,7 +724,8 @@ html[data-ra-layout="phone"]:has(.astb-controls)[data-ra-dock-controls] [data-sl
   width: auto !important; height: 28px !important; min-width: 0 !important; margin: 0 !important; padding: 0 !important;
 }
 html[data-ra-layout="phone"]:has(.astb-controls)[data-ra-dock-controls] [data-slot="conversation.header"] header[class*="_header"] [class*="_headerCorner"] {
-  display: flex !important; align-items: center !important; width: 28px !important; height: 28px !important;
+  display: flex !important; align-items: center !important; width: auto !important; height: 28px !important;
+  flex: 0 0 auto !important; gap: 2px !important;
   margin: 0 !important; padding: 0 !important;
 }
 html[data-ra-layout="phone"]:has(.astb-controls)[data-ra-dock-controls="dock"] .timeline-dock-bar {
@@ -687,6 +779,12 @@ html[data-ra-layout="phone"] [data-composer-card] [class*="_primary"]::after {
 html[data-ra-layout="phone"][data-ra-overlay-open] [data-slot="conversation.header"] header[class*="_header"] [class*="_titleRow"] {
   visibility: hidden !important;
   pointer-events: none !important;
+}
+/* QoL's previous/next-message buttons sit in their own white capsule over the
+   transcript on compact and medium phones. Hide that capsule as well as the
+   buttons; removing only the buttons leaves the empty pill covering text. */
+html[data-ra-layout="phone"]:not([data-ra-tier="wide"]) .dsh-qol-jump-anchor {
+  display: none !important;
 }
 
 /* 手机上消息的常驻操作栏太占空间。按住消息打开同一组操作，时间改为向左滑时短暂露出；
@@ -1040,6 +1138,10 @@ html[data-ra-layout] [data-composer-placeholder][data-ra-placeholder-short]::bef
       let raScheduled = false;
       /** 「手机端回车=换行」的开头（配置里读；默认开） */
       let enterNewline = true;
+      let topbar = null;
+      let topbarFolder = null;
+      let topbarSep = null;
+      let topbarChat = null;
 
       const matches = (query) => {
         try {
@@ -1289,6 +1391,8 @@ html[data-ra-layout] [data-composer-placeholder][data-ra-placeholder-short]::bef
         /^scroll (up|down)$/i,
         /^回到顶部$/,
         /^回到底部$/,
+        /^(上一条|下一条)用户消息$/,
+        /^(previous|next) user message$/i,
       ];
       const isNarrowPhone = () => document.documentElement.getAttribute('data-ra-tier') !== 'wide';
       /** 这一轮由本函数藏起来的按钮：标签变了（展开 ↔ 收起）要能把标记收回去 */
@@ -1355,6 +1459,7 @@ html[data-ra-layout] [data-composer-placeholder][data-ra-placeholder-short]::bef
       function syncDom() {
         if (stopped) return;
         const phone = document.documentElement.getAttribute('data-ra-layout') === 'phone';
+        syncTopbar();
         if (!phone) {
           document.documentElement.removeAttribute('data-ra-drawer');
           // 退出手机布局时把借来的玻璃属性还回去，别把本机的原生侧栏观感改了
@@ -1637,6 +1742,88 @@ html[data-ra-layout] [data-composer-placeholder][data-ra-placeholder-short]::bef
           if (open) root.setAttribute('data-ra-overlay-open', '');
           else root.removeAttribute('data-ra-overlay-open');
         } catch { /* 忽略 */ }
+      }
+
+      /**
+       * Phone top bar: the active workspace and chat names sit beside the
+       * sidebar opener for a short breadcrumb. The real right-sidebar button
+       * is positioned into the same bar by CSS.
+       */
+      function syncTopbar() {
+        try {
+          const root = document.documentElement;
+          if (root.getAttribute('data-ra-layout') !== 'phone') {
+            root.removeAttribute('data-ra-topbar');
+            if (topbar) topbar.remove();
+            topbar = null;
+            topbarFolder = null;
+            topbarSep = null;
+            topbarChat = null;
+            return;
+          }
+          const headerSlot = document.querySelector('[data-slot="conversation.header"]');
+          if (!headerSlot) {
+            root.removeAttribute('data-ra-topbar');
+            if (topbar) topbar.setAttribute('hidden', '');
+            return;
+          }
+          const hasTabbar = Boolean(document.querySelector('.astb-controls'));
+          const heroHeader = Boolean(headerSlot.querySelector('header[class*="_headerBlank"]'));
+          if (!hasTabbar && !heroHeader) {
+            root.removeAttribute('data-ra-topbar');
+            if (topbar) topbar.setAttribute('hidden', '');
+            return;
+          }
+          if (!root.hasAttribute('data-ra-topbar')) root.setAttribute('data-ra-topbar', '');
+          const clean = (value) => String(value ?? '').replace(/\s+/g, ' ').trim();
+          const selected = document.querySelector('[data-row-key^="session:"][aria-selected="true"]');
+          const section = selected?.closest('[class*="_groupSection"]') || null;
+          const workspace = section?.querySelector('[data-row-key^="workspace:"]') || null;
+          let folder = clean(workspace?.textContent);
+          let chat = clean(selected?.querySelector('[class*="_title"]')?.textContent);
+          if (!chat) {
+            chat = clean(document.querySelector('[data-slot="conversation.header"] [class*="_crumbCurrent"]')?.textContent);
+          }
+          if (!chat) {
+            const pageTitle = clean(document.title);
+            if (pageTitle && pageTitle !== 'DeepSeek Harness') {
+              chat = clean(pageTitle.replace(/\s*[—–-]\s*DeepSeek Harness\s*$/i, ''));
+            }
+          }
+          if (!folder) {
+            folder = clean(document.querySelector('[data-row-key^="workspace:"][aria-expanded="true"]')?.textContent);
+          }
+          if (!folder) {
+            folder = clean(document.querySelector('[data-composer-card] [class*="_workspaceLabel"]')?.textContent);
+          }
+          const host = headerSlot.closest('[class*="_root"]') || document.body;
+          if (!topbar || !topbar.isConnected) {
+            topbar = document.createElement('div');
+            topbar.id = 'dsh-ra-topbar';
+            topbarFolder = document.createElement('span');
+            topbarFolder.className = 'dsh-ra-topbar-folder';
+            topbarSep = document.createElement('span');
+            topbarSep.className = 'dsh-ra-topbar-sep';
+            topbarSep.setAttribute('aria-hidden', 'true');
+            topbarSep.textContent = '›';
+            topbarChat = document.createElement('span');
+            topbarChat.className = 'dsh-ra-topbar-chat';
+            topbar.append(topbarFolder, topbarSep, topbarChat);
+          }
+          if (topbar.parentElement !== host) host.appendChild(topbar);
+          if (topbarFolder.textContent !== folder) topbarFolder.textContent = folder;
+          if (topbarChat.textContent !== chat) topbarChat.textContent = chat;
+          const showSeparator = Boolean(folder && chat);
+          if (showSeparator === topbarSep.hasAttribute('hidden')) {
+            if (showSeparator) topbarSep.removeAttribute('hidden');
+            else topbarSep.setAttribute('hidden', '');
+          }
+          const empty = !folder && !chat;
+          if (empty !== topbar.hasAttribute('hidden')) {
+            if (empty) topbar.setAttribute('hidden', '');
+            else topbar.removeAttribute('hidden');
+          }
+        } catch { /* 顶栏只是附加信息，失败不影响会话 */ }
       }
 
       /**
@@ -2700,6 +2887,12 @@ html[data-ra-layout] [data-composer-placeholder][data-ra-placeholder-short]::bef
         } catch { /* 忽略 */ }
         try { observer?.disconnect(); } catch { /* 忽略 */ }
         try { composerResizeObserver?.disconnect(); } catch { /* 忽略 */ }
+        try { topbar?.remove(); } catch { /* 忽略 */ }
+        try { document.documentElement.removeAttribute('data-ra-topbar'); } catch { /* 忽略 */ }
+        topbar = null;
+        topbarFolder = null;
+        topbarSep = null;
+        topbarChat = null;
       };
     }
 

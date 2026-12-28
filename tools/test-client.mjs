@@ -370,8 +370,9 @@ check(
   'composer cap is not min(6em, 24dvh)',
 );
 check(
-  '手机布局：会话栏按钮与 tab 条顶对齐',
-  phoneSheet.includes('html[data-ra-layout="phone"]:has(.astb-bar) [data-shell-leading] { top: 3px !important; left: 8px !important; }'),
+  '手机布局：侧栏按钮在顶端栏内垂直居中',
+  phoneSheet.includes('html[data-ra-layout="phone"]:has(.astb-bar) [data-shell-leading] { top: 3px !important; left: 8px !important; }') &&
+    phoneSheet.includes('html[data-ra-layout="phone"][data-ra-topbar] [data-shell-leading] { top: calc(6px + env(safe-area-inset-top, 0px)) !important; left: calc(10px + env(safe-area-inset-left, 0px)) !important; }'),
   'missing top-aligned shell-leading rule',
 );
 check(
@@ -393,6 +394,36 @@ check(
   '手机布局：极窄屏的进度条行让出百分比以保留会话按钮',
   phoneSheet.includes('html[data-ra-layout="phone"]:has(.astb-controls)[data-ra-dock-controls="dock"][data-ra-dock-tight] .timeline-dock-bar .timeline-dock-percent { display: none !important; }'),
   'missing tight-dock percentage rule',
+);
+check(
+  '手机布局：会话控制行只统计按钮，不让模式与分支标签撑宽',
+  phoneSheet.includes('[class*="_headerActions"] > :not([data-ra-stats]) { display: none !important; }') &&
+    phoneSheet.includes('[class*="_headerCorner"] { display: flex !important; align-items: center !important; width: auto !important;'),
+  'missing header-slot or auto-width corner rules',
+);
+check(
+  '手机布局：新聊天页的工作区与模式/分支选项可换行，320px 不截断',
+  phoneSheet.includes('html[data-ra-layout="phone"] [class*="_heroWorkspaceRow"] { flex-wrap: wrap !important; justify-content: center !important; row-gap: 4px !important; max-width: 100% !important; box-sizing: border-box !important; }'),
+  'missing hero workspace-row wrap rule',
+);
+check(
+  '手机布局：全宽顶端栏显示工作区与会话名，并按安全区和栏高留出滚动空间',
+  phoneSheet.includes('html[data-ra-layout="phone"] #dsh-ra-topbar {') &&
+    phoneSheet.includes('html[data-ra-layout="phone"][data-ra-topbar] [data-slot="conversation.header"] header[class*="_header"] [class*="_headerCorner"] button { position: fixed !important;') &&
+    phoneSheet.includes('html[data-ra-layout="phone"][data-ra-topbar] [data-conversation-scroll] { padding-top: env(safe-area-inset-top, 0px) !important; }') &&
+    phoneSheet.includes('html[data-ra-layout="phone"][data-ra-topbar][data-ra-dock-controls] [data-conversation-scroll] { padding-top: calc(40px + env(safe-area-inset-top, 0px)) !important; }') &&
+    fs.readFileSync(clientPath, 'utf8').includes("function syncTopbar()") &&
+    fs.readFileSync(clientPath, 'utf8').includes('[data-row-key^="session:"][aria-selected="true"]') &&
+    fs.readFileSync(clientPath, 'utf8').includes("const hasTabbar = Boolean(document.querySelector('.astb-controls'));") &&
+    fs.readFileSync(clientPath, 'utf8').includes('if (!hasTabbar && !heroHeader)'),
+  'missing phone top-bar layout or title sync',
+);
+check(
+  '手机布局：隐藏 QoL 用户消息跳转箭头，避免盖住正文',
+  phoneSheet.includes('html[data-ra-layout="phone"]:not([data-ra-tier="wide"]) .dsh-qol-jump-anchor { display: none !important; }') &&
+    fs.readFileSync(clientPath, 'utf8').includes('/^(上一条|下一条)用户消息$/') &&
+    fs.readFileSync(clientPath, 'utf8').includes('/^(previous|next) user message$/i'),
+  'missing QoL jump-label patterns',
 );
 check(
   '手机布局：+ 与发送按钮保留 32px 外观但拥有 44px 命中区',
