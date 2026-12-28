@@ -35,8 +35,9 @@ Start here when you need to find what this project is or why something behaves t
 - Notifications use three channels: `DSH watching` (silent, can be muted), `Waiting for you`,
   `Task finished`.
 - Remote phone **and desktop** pages share a Messenger-style single-row capsule: blue `+` on the
-  left, left-aligned `Message` text, visible compact permission and model icons, send on the
-  right. The local page stays unchanged.
+  left, `Message` text aligned with the caret, compact permission and model icons while the input
+  is empty (hidden once typing starts, restored when cleared), send on the right. The local page
+  stays unchanged.
 - On phone messages, the persistent action row is hidden. Long-press opens the action sheet;
   swipe left reveals the timestamp briefly.
 - Open work lives in the tickets above, not in this file.

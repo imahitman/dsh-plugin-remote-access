@@ -421,10 +421,17 @@ check(
   'missing visible compact picker rules',
 );
 check(
-  '远程输入框：占位文字与可输入文字左缘一致',
-  phoneSheet.includes('[data-composer-placeholder] { left: 4px !important; right: 4px !important; }') &&
+  '远程输入框：占位文字与可输入文字左缘、上缘一致',
+  phoneSheet.includes('[data-composer-placeholder] { top: 6px !important; left: 4px !important; right: 4px !important; }') &&
     phoneSheet.includes('[data-composer-input] { padding: 6px 4px !important; min-height: 0 !important; }'),
   'missing aligned placeholder rules',
+);
+check(
+  '远程输入框：开始输入后隐藏权限和模型，清空后恢复；发送和 + 始终保留',
+  phoneSheet.includes('[data-composer-card][data-ra-has-draft] [data-slot="conversation.input.permission"], html[data-ra-layout] [data-composer-card][data-ra-has-draft] [data-slot="conversation.input.model"] { display: none !important; }') &&
+    !phoneSheet.includes('[data-ra-has-draft] [class*="_primary"]') &&
+    !phoneSheet.includes('[data-ra-has-draft] [class*="_add"]'),
+  'missing draft-time picker visibility rule',
 );
 check(
   '远程输入框：手机与远程电脑都用短占位，且不覆盖不可输入的工作区选择器',
@@ -439,25 +446,28 @@ check(
   'short placeholder still hardcodes a font size',
 );
 
-function installComposerProbe({ placeholderText, editable, phase, lang = 'en' }) {
+function installComposerProbe({ placeholderText, editable, phase, lang = 'en', text = '' }) {
   const dom = installDom({ width: 390, coarse: true });
   dom.html.lang = lang;
+  const card = makeEl('div', { 'data-composer-card': 'true' });
   const input = makeEl('div', {
     'data-composer-input': 'true',
     contenteditable: String(editable),
     'data-phase': phase,
   });
+  input.textContent = text;
   const placeholder = makeEl('div', { 'data-composer-placeholder': 'true' });
   placeholder.textContent = placeholderText;
   const permission = makeEl('button', { 'aria-label': 'Access mode, current: Workspace Write' });
   const baseQuery = globalThis.document.querySelector;
   globalThis.document.querySelector = (selector) => {
+    if (selector === '[data-composer-card]') return card;
     if (selector === '[data-composer-placeholder]') return placeholder;
     if (selector === '[data-composer-input]') return input;
     if (selector === '[data-composer-card] [data-slot="conversation.input.permission"] button') return permission;
     return baseQuery(selector);
   };
-  return { dom, placeholder, permission };
+  return { dom, card, input, placeholder, permission };
 }
 
 for (const remoteLayout of ['phone', 'desktop']) {
@@ -468,6 +478,7 @@ for (const remoteLayout of ['phone', 'desktop']) {
     `远程输入框：${remoteLayout} 可输入状态显示短占位并给权限图标加悬停提示`,
     probe.placeholder.getAttribute('data-ra-short-placeholder') === 'Message' &&
       probe.placeholder.getAttribute('data-ra-placeholder-short') === '' &&
+      !probe.card.hasAttribute('data-ra-has-draft') &&
       probe.permission.getAttribute('title') === 'Access mode, current: Workspace Write',
     JSON.stringify([...probe.placeholder._attrs]),
   );
@@ -491,6 +502,34 @@ check(
   '远程输入框：中文短占位为 发消息',
   zhComposer.placeholder.getAttribute('data-ra-short-placeholder') === '发消息',
   JSON.stringify([...zhComposer.placeholder._attrs]),
+);
+
+for (const remoteLayout of ['phone', 'desktop']) {
+  const draftComposer = installComposerProbe({ placeholderText: 'Describe what you want to build, / commands, @ files or sessions', editable: true, phase: 'plain', text: 'Start drafting' });
+  applyWithLayout({ isLoopback: false, remoteLayout });
+  await sleep(120);
+  check(
+    `远程输入框：${remoteLayout} 草稿非空时标记隐藏权限和模型，清空草稿后移除标记`,
+    draftComposer.card.hasAttribute('data-ra-has-draft'),
+    JSON.stringify([...draftComposer.card._attrs]),
+  );
+  draftComposer.input.textContent = '';
+  applyWithLayout({ isLoopback: false, remoteLayout });
+  await sleep(120);
+  check(
+    `远程输入框：${remoteLayout} 清空草稿后恢复权限和模型`,
+    !draftComposer.card.hasAttribute('data-ra-has-draft'),
+    JSON.stringify([...draftComposer.card._attrs]),
+  );
+}
+
+const invisibleDraft = installComposerProbe({ placeholderText: 'Describe what you want to build, / commands, @ files or sessions', editable: true, phase: 'plain', text: '\u200e\u2060\u00ad\ufeff' });
+applyWithLayout({ isLoopback: false, remoteLayout: 'phone' });
+await sleep(120);
+check(
+  '远程输入框：只有零宽/格式字符不算开始输入，权限和模型仍可见',
+  !invisibleDraft.card.hasAttribute('data-ra-has-draft'),
+  JSON.stringify([...invisibleDraft.card._attrs]),
 );
 
 const deskDom = installDom({ width: 390, coarse: true });

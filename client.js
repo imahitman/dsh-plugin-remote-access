@@ -881,6 +881,7 @@ html[data-ra-layout] [data-slot="conversation.composer.bar"] [data-composer-card
   align-items: center !important;
   column-gap: 0 !important;
   row-gap: 0 !important;
+  min-height: 56px !important;
   padding: 8px !important;
   border-radius: 28px !important;
 }
@@ -905,6 +906,7 @@ html[data-ra-layout] [data-slot="conversation.composer.bar"] [data-composer-card
   min-height: 0 !important;
 }
 html[data-ra-layout] [data-slot="conversation.composer.bar"] [data-composer-card] [data-composer-placeholder] {
+  top: 6px !important;
   left: 4px !important;
   right: 4px !important;
 }
@@ -986,6 +988,13 @@ html[data-ra-layout] [data-slot="conversation.composer.bar"] [data-composer-card
 html[data-ra-layout] [data-slot="conversation.composer.bar"] [data-composer-card] [class*="_primary"] {
   margin-left: 4px !important;
   flex: 0 0 auto !important;
+}
+/* Permission and model are setup choices for the next message. Once a draft
+   starts, hide both so the input keeps the width; clearing the draft restores
+   them. `+` still exposes the same native entries. */
+html[data-ra-layout] [data-composer-card][data-ra-has-draft] [data-slot="conversation.input.permission"],
+html[data-ra-layout] [data-composer-card][data-ra-has-draft] [data-slot="conversation.input.model"] {
+  display: none !important;
 }
 html[data-ra-layout] [data-composer-placeholder][data-ra-placeholder-short] {
   overflow: hidden !important;
@@ -1390,6 +1399,7 @@ html[data-ra-layout] [data-composer-placeholder][data-ra-placeholder-short]::bef
         hideUselessRightControls();
         hideDesktopOnlyControls();
         tagMessageActions();
+        observeComposerSize();
         syncDockControls();
         syncOverlayChrome();
         syncRemoteChrome();
@@ -1583,6 +1593,34 @@ html[data-ra-layout] [data-composer-placeholder][data-ra-placeholder-short]::bef
         } catch { /* 忽略 */ }
       }
 
+      let composerResizeObserver = null;
+      let observedComposerStack = null;
+
+      /**
+       * The dock itself moves with layout, while the session controls are fixed
+       * to its top. Recompute that fixed offset when the composer changes height
+       * so the controls stay beside the progress bar as a multiline draft grows
+       * or the draft pickers collapse.
+       */
+      function observeComposerSize() {
+        try {
+          const stack = document.documentElement.getAttribute('data-ra-layout') === 'phone'
+            ? document.querySelector('[class*="_composerStack"]')
+            : null;
+          if (stack === observedComposerStack) return;
+          composerResizeObserver?.disconnect();
+          observedComposerStack = stack;
+          if (!stack || typeof ResizeObserver !== 'function') return;
+          if (!composerResizeObserver) {
+            composerResizeObserver = new ResizeObserver(() => {
+              if (stopped) return;
+              if (document.documentElement.getAttribute('data-ra-layout') === 'phone') syncDockControls();
+            });
+          }
+          composerResizeObserver.observe(stack);
+        } catch { /* 忽略 */ }
+      }
+
       /** Hide the fixed session-control strip while a native picker/menu overlaps it. */
       function syncOverlayChrome() {
         try {
@@ -1603,8 +1641,9 @@ html[data-ra-layout] [data-composer-placeholder][data-ra-placeholder-short]::bef
 
       /**
        * Remote-only composer details: a short placeholder on both remote layouts
-       * and a tooltip for the compact permission glyph. Leave the inert workspace
-       * chooser on DSH's full prompt.
+       * a tooltip for the compact permission glyph, and draft state for hiding
+       * the setup pickers while the user types. Leave the inert workspace chooser
+       * on DSH's full prompt.
        */
       function syncRemoteChrome() {
         try {
@@ -1613,6 +1652,17 @@ html[data-ra-layout] [data-composer-placeholder][data-ra-placeholder-short]::bef
           if (layout !== 'phone' && layout !== 'desktop') return;
           const lang = (root.lang || 'en').toLowerCase();
           const zh = lang.startsWith('zh');
+          const input = document.querySelector('[data-composer-input]');
+          const editable = input !== null
+            && input.getAttribute('data-phase') !== 'inert'
+            && input.getAttribute('contenteditable') !== 'false';
+          const card = document.querySelector('[data-composer-card]');
+          if (card) {
+            const raw = input ? String(input.innerText ?? input.textContent ?? '') : '';
+            const hasDraft = editable && raw.replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, '').trim().length > 0;
+            if (hasDraft) card.setAttribute('data-ra-has-draft', '');
+            else card.removeAttribute('data-ra-has-draft');
+          }
           const permission = document.querySelector('[data-composer-card] [data-slot="conversation.input.permission"] button');
           if (permission) {
             const label = permission.getAttribute('aria-label');
@@ -1620,10 +1670,6 @@ html[data-ra-layout] [data-composer-placeholder][data-ra-placeholder-short]::bef
           }
           const placeholder = document.querySelector('[data-composer-placeholder]');
           if (placeholder) {
-            const input = document.querySelector('[data-composer-input]');
-            const editable = input !== null
-              && input.getAttribute('data-phase') !== 'inert'
-              && input.getAttribute('contenteditable') !== 'false';
             const short = editable ? (zh ? '发消息' : (lang.startsWith('en') ? 'Message' : '')) : '';
             if (short) {
               placeholder.setAttribute('data-ra-short-placeholder', short);
@@ -2214,11 +2260,20 @@ html[data-ra-layout] [data-composer-placeholder][data-ra-placeholder-short]::bef
         });
         observer.observe(document.body, {
           childList: true,
+          characterData: true,
           subtree: true,
           attributes: true,
           attributeFilter: ['data-sidebar-collapsed'],
         });
       } catch { /* 观察不了就退化成「只在进页面时算一次」 */ }
+      const onComposerInput = (event) => {
+        if (stopped) return;
+        const target = event?.target;
+        if (!target || typeof target.closest !== 'function' || !target.closest('[data-composer-input]')) return;
+        syncRemoteChrome();
+        if (document.documentElement.getAttribute('data-ra-layout') === 'phone') syncDockControls();
+      };
+      try { document.addEventListener('input', onComposerInput, true); } catch { /* 忽略 */ }
 
       // ---------------------------------------------------------------- 边缘滑动手势
       //
@@ -2625,6 +2680,7 @@ html[data-ra-layout] [data-composer-placeholder][data-ra-placeholder-short]::bef
         try {
           document.removeEventListener('click', onDocumentClick);
           document.removeEventListener('focusin', onComposerFocusIn, true);
+          document.removeEventListener('input', onComposerInput, true);
         } catch { /* 忽略 */ }
         // 「回车=换行」那三个监听：停用后必须彻底安静（本机页面 / 卸载 / HMR 重挂）
         if (enterBound) {
@@ -2643,6 +2699,7 @@ html[data-ra-layout] [data-composer-placeholder][data-ra-placeholder-short]::bef
           if (input) input.inert = false;
         } catch { /* 忽略 */ }
         try { observer?.disconnect(); } catch { /* 忽略 */ }
+        try { composerResizeObserver?.disconnect(); } catch { /* 忽略 */ }
       };
     }
 

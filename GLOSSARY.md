@@ -51,5 +51,6 @@ _Avoid_: permission chip, permission button
 
 **Messenger composer**:
 The remote-only single-row capsule shared by phone and desktop remote pages: blue `+` left,
-left-aligned message text, visible compact permission and model icon buttons, and send at right.
+message text aligned with the placeholder, compact permission and model icon buttons while the
+input is empty (hidden once a draft starts), and send at right.
 _Avoid_: compact toolbar, icon row, collapsed toolbar

@@ -191,11 +191,23 @@ session cannot choose write access. The fork adds a `Permissions: …` chip in t
   buttons all open DSH's native menus; none of the picks are reimplemented.
 - `syncRemoteChrome()` runs on both remote layouts. It adds the short `Message` / `发消息`
   placeholder only to editable inputs and sets the permission title. Inert workspace choosers
-  keep DSH's full prompt. The placeholder box is positioned at left/right 4px to match the
-  input's 6px 4px padding; a 10px native placeholder offset made `Message` sit right of caret.
+  keep DSH's full prompt. The placeholder box matches the input's 6px 4px padding with top
+  6px and left/right 4px. Native offset placed `Message` 10px right and 2px above the caret.
   The short replacement does not set a fixed font size: it hides the original glyphs with a
   transparent text fill and draws the pseudo text from the placeholder's inherited native font
   and line height, so UI font-size changes reach both equally.
+- While the composer has draft text, the card gets `data-ra-has-draft`; CSS hides the inline
+  permission and model slots only. `+`, activity and send stay. The card keeps `min-height:56px`
+  so hiding the 40px picker buttons does not jump the capsule height. Clearing the draft removes
+  the attribute and restores both pickers. `+` still lists Permission and Model. Draft detection
+  strips Unicode format (`Cf`) and Default_Ignorable_Code_Point characters before trimming, so
+  zero-width/bidi/soft-hyphen runs do not count as typing.
+- On phone, `syncDockControls()` computes the fixed session-control row's top offset from the
+  task dock above the composer. A `ResizeObserver` on the composer stack updates that offset
+  immediately when the card grows or the picker buttons collapse, and a capture `input`
+  listener triggers `syncRemoteChrome()` and `syncDockControls()` on each edit. The mutation
+  observer also watches `characterData` as a fallback. Measured title-row offset from the
+  progress dock stays 4px from 0 to 4 draft lines.
 - Keep the phone-only safeguards in `PHONE_CSS`: session header controls sit in the task-progress
   row and hide while a native picker overlaps; message action rows use the long-press sheet and
   swipe-left timestamp; `+`/send keep their 32px look with 44px hit areas that extend outward
@@ -203,8 +215,8 @@ session cannot choose write access. The fork adds a `Permissions: …` chip in t
   capped at `min(6em, 24dvh)`. `syncOverlayChrome()` toggles `data-ra-overlay-open` for visible
   native dialogs/listboxes/menus.
 - `tools/check-phone-css-scope.mjs` validates both `PHONE_CSS` and `REMOTE_CSS`. Client tests:
-  71 checks. Host tests: 267 checks. Four-cell captures and interaction evidence live at
-  `C:/Workspace/deepseek-harness/.scratch/remote-messenger-composer-v2/`. Mobile cells use Playwright Chrome
+  77 checks. Host tests: 267 checks. Four-cell captures and interaction evidence live at
+  `C:/Workspace/deepseek-harness/.scratch/remote-messenger-composer-v3/`. Mobile cells use Playwright Chrome
   at 412×845 touch because the Android emulator was not available.
 
 ## Back gesture verification
