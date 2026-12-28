@@ -40,8 +40,8 @@ Start here when you need to find what this project is or why something behaves t
   Dark mode uses a deeper surface color (about `#1d1d1e`); light mode is unchanged.
 - On new chats, the workspace and mode pickers share the first row. The branch picker
   and New worktree toggle sit together in a centered, wrap-capable second row. The
-  worktree context badge (for example `pulse-chronos (main)`) sits centered above the
-  headline instead of floating at the right edge of the options.
+  worktree context badge (for example `pulse-chronos (main)`) repeats the workspace
+  and branch already shown on phone, so the phone layout hides it; desktop keeps it.
 - Feedback and Sign out live in the sidebar footer next to Settings, so account actions do
   not take space in the phone session-control row.
 - Notifications use three channels: `DSH watching` (silent, can be muted), `Waiting for you`,
