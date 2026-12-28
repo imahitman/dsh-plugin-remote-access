@@ -37,6 +37,9 @@ Start here when you need to find what this project is or why something behaves t
   and chat names, and the right-sidebar button. Session statistics, panel, Dashboard
   and More stay above the composer. The bar and scroll compensation include the top safe
   area, and only activate when the QoL session bar or a blank new-chat header is present.
+  Dark mode uses a deeper surface color (about `#1d1d1e`); light mode is unchanged.
+- On new chats, the workspace and mode pickers share the first row. The branch picker
+  and New worktree toggle sit together in a centered, wrap-capable second row.
 - Feedback and Sign out live in the sidebar footer next to Settings, so account actions do
   not take space in the phone session-control row.
 - Notifications use three channels: `DSH watching` (silent, can be muted), `Waiting for you`,

@@ -551,6 +551,26 @@ html[data-ra-layout="phone"] [class*="_heroWorkspaceRow"] {
   max-width: 100% !important;
   box-sizing: border-box !important;
 }
+/* The branch picker and New worktree toggle are one trailing flex item that
+   normally stacks and right-aligns itself. Give them a centered row of their
+   own so phone layouts do not end in a staggered column at the right edge. */
+html[data-ra-layout="phone"] [class*="_heroWorkspaceRow"] [class*="_heroOptions"]:has([data-forge-worktree]) {
+  flex: 0 0 100% !important;
+  max-width: 100% !important;
+  min-width: 0 !important;
+  margin-left: 0 !important;
+  justify-content: center !important;
+}
+html[data-ra-layout="phone"] [class*="_heroWorkspaceRow"] [data-forge-worktree] {
+  flex-direction: row !important;
+  flex-wrap: wrap !important;
+  justify-content: center !important;
+  align-items: center !important;
+  column-gap: 4px !important;
+  row-gap: 4px !important;
+  width: auto !important;
+  max-width: 100% !important;
+}
 /* 手机顶端栏：贴满屏幕、无圆角，工作区/会话名居中偏左，两侧是侧栏与右栏按钮。 */
 html[data-ra-layout="phone"] #dsh-ra-topbar {
   position: fixed;
@@ -567,6 +587,10 @@ html[data-ra-layout="phone"] #dsh-ra-topbar {
   border-bottom: 1px solid var(--dsw-alias-border-l3, rgba(127, 127, 127, 0.25));
   border-radius: 0;
   background: color-mix(in srgb, var(--dsw-alias-bg-layer-1, #fff) 96%, var(--dsw-alias-label-primary, #000));
+  background: light-dark(
+    color-mix(in srgb, var(--dsw-alias-bg-layer-1, #fff) 96%, var(--dsw-alias-label-primary, #000)),
+    color-mix(in srgb, var(--dsw-alias-bg-layer-1, #232324) 55%, var(--dsw-alias-bg-base, #151517))
+  );
   color: var(--dsw-alias-label-primary, CanvasText);
   font-size: 13px;
   line-height: 1.2;

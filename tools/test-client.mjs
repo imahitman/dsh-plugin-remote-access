@@ -407,8 +407,16 @@ check(
   'missing hero workspace-row wrap rule',
 );
 check(
+  '手机布局：新聊天页的分支与 New worktree 排成居中的独立一行',
+  phoneSheet.includes('html[data-ra-layout="phone"] [class*="_heroWorkspaceRow"] [class*="_heroOptions"]:has([data-forge-worktree]) { flex: 0 0 100% !important; max-width: 100% !important; min-width: 0 !important; margin-left: 0 !important; justify-content: center !important; }') &&
+    phoneSheet.includes('html[data-ra-layout="phone"] [class*="_heroWorkspaceRow"] [data-forge-worktree] { flex-direction: row !important; flex-wrap: wrap !important; justify-content: center !important; align-items: center !important; column-gap: 4px !important; row-gap: 4px !important; width: auto !important; max-width: 100% !important; }'),
+  'missing centered hero worktree-options rules',
+);
+check(
   '手机布局：全宽顶端栏显示工作区与会话名，并按安全区和栏高留出滚动空间',
   phoneSheet.includes('html[data-ra-layout="phone"] #dsh-ra-topbar {') &&
+    phoneSheet.includes('background: light-dark(') &&
+    phoneSheet.includes('color-mix(in srgb, var(--dsw-alias-bg-layer-1, #232324) 55%, var(--dsw-alias-bg-base, #151517))') &&
     phoneSheet.includes('#dsh-ra-topbar .dsh-ra-topbar-folder { flex: 0 0 auto; min-width: 0; max-width: min(56%, 180px); overflow: hidden; text-overflow: ellipsis; font-weight: 600; }') &&
     phoneSheet.includes('html[data-ra-layout="phone"][data-ra-topbar] [data-slot="conversation.header"] header[class*="_header"] [class*="_headerCorner"] button { position: fixed !important;') &&
     phoneSheet.includes('html[data-ra-layout="phone"][data-ra-topbar] [data-conversation-scroll] { padding-top: env(safe-area-inset-top, 0px) !important; }') &&
