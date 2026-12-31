@@ -86,7 +86,7 @@ Treat these as separate backup obligations:
 
 A backup is not real until a restore has been tested on another machine or account. OneDrive or another sync folder under the same Windows profile is still on the same machine and can be removed by the same command.
 
-The reference deployment runs a daily scheduled task that encrypts the DSH home and uploads it to the private `imahitman/dsh-home-backup` releases. Its newest seven snapshots are kept, and `imahitman/dsh-backup-recovery` holds the recovery passphrase. The producer and restore steps are documented in the private backup repository.
+The reference deployment runs a daily scheduled task that encrypts selected DSH state (sessions, attachments, storages, profile configuration, and DSH root files; not runtimes, tools, caches, or `node_modules`) and uploads it to the private `imahitman/dsh-home-backup` releases. Its newest seven snapshots are kept. `imahitman/dsh-backup-recovery` holds the recovery passphrase as a deliberate same-account escrow: that protects against local data loss, but a compromised GitHub account exposes both archive and key. Move the passphrase to a password manager outside GitHub for stronger separation. The producer, limits, and restore steps are documented in the private backup repository.
 
 ## Why these rules exist
 
