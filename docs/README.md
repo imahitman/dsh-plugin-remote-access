@@ -15,6 +15,7 @@ Start here when you need to find what this project is or why something behaves t
 | Document | Covers | Read it when |
 |---|---|---|
 | [`../README.md`](../README.md) | Install, configuration, phone layout, notifications, troubleshooting | You want to use the plugin |
+| [`starter-pack.md`](starter-pack.md) | Required fixed port and access password, rebuild order, and what a repository cannot back up | You install, rebuild, hand off, or recover the remote-access setup |
 | [`../android/README.md`](../android/README.md) | Android shell: WatchService, notification channels, local build | You work on the app or its notifications |
 | [`responsive-spec.md`](responsive-spec.md) | Historical phone layout spec v1.1 and resolved decisions (superseded on composer/message controls by README and current code) | You need the earlier decisions or reasoning |
 | [`responsive-rework.md`](responsive-rework.md) | The research and work log behind the rework | You need the reasoning, not the rules |
