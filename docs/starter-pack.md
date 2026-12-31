@@ -69,7 +69,7 @@ A full loss can remove both `$DSH_HOME` and the local checkouts. Rebuild in this
    node --test
    ```
 
-   The guard applies only while a Session's active preset is `guarded-full-access`. `workspace-write` keeps writes confined, while `danger-full-access` has no guard checks, and the experimental `auto` preset does not run this plugin's deterministic checks. At the time of writing the saved Desktop profile still defaults new Sessions to `workspace-write`; change that only as a deliberate permission decision.
+   The guard follows the Session's effective sandbox, not the preset name. Every Session with effective sandbox `danger-full-access` is covered: `guarded-full-access`, stock `danger-full-access`, experimental `auto`, and custom combinations. Guarded full access and Auto review ask a person before a flagged call reaches execution. Stock `danger-full-access` has approval disabled, so the guard denies a flagged call directly; switch to Guarded full access to request approval. Confined `read-only` and `workspace-write` Sessions rely on their sandbox instead. At the time of writing the saved Desktop profile still defaults new Sessions to `workspace-write`; change that only as a deliberate permission decision.
 
 ## Back up what a clone cannot restore
 
@@ -86,6 +86,8 @@ Treat these as separate backup obligations:
 
 A backup is not real until a restore has been tested on another machine or account. OneDrive or another sync folder under the same Windows profile is still on the same machine and can be removed by the same command.
 
+The reference deployment runs a daily scheduled task that encrypts the DSH home and uploads it to the private `imahitman/dsh-home-backup` releases. Its newest seven snapshots are kept, and `imahitman/dsh-backup-recovery` holds the recovery passphrase. The producer and restore steps are documented in the private backup repository.
+
 ## Why these rules exist
 
 The incident command ran through DSH's `pwsh` tool. The assignment `$HOME = ...` failed because `$HOME` is read-only in Windows PowerShell. The command then ran recursive `Remove-Item` against the real user home. The failed assignment is consistent with a cleanup aimed at an isolated test home, but the command source was not persisted. Deletion began immediately, and `.dsh` was gone within seconds, well before the 120-second tool limit. DSH then moved the still-running job to the background.
@@ -93,6 +95,6 @@ The incident command ran through DSH's `pwsh` tool. The assignment `$HOME = ...`
 Two protections follow from that evidence:
 
 - **Do not rely on reassigning `$HOME` to redirect a cleanup.** Use an explicit temporary directory. The `dsh-dev-safeguards` plugin flags assignments to `$HOME` or `USERPROFILE`, deletions and moves outside the workspace or temp directory, and unverifiable targets.
-- **Keep a guard and an off-account backup.** The guard is a deterministic mistake check, not an operating-system sandbox. It does not inspect the contents of invoked scripts, tests, package hooks, or compiled tools. Sessions on other presets, disabled plugins, already-running processes, and scheduled tasks outside guarded mode are outside its checks.
+- **Keep a guard and an off-account backup.** The guard is a deterministic mistake check, not an operating-system sandbox. It does not inspect the contents of invoked scripts, tests, package hooks, or compiled tools. Confined `read-only` and `workspace-write` Sessions rely on the sandbox instead. A disabled plugin, already-running processes, and scheduled tasks created outside DSH are outside its checks.
 
 The safeguard rules, limits, and activation steps live in the private `imahitman/dsh-plugins` repository under `dsh-dev-safeguards/README.md`.
