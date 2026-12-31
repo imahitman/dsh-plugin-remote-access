@@ -425,6 +425,52 @@ check(
   'missing overlay-controls rule',
 );
 
+function installComposerProbe({ placeholderText, editable, phase }) {
+  const dom = installDom({ width: 390, coarse: true });
+  const placeholder = makeEl('div', { 'data-composer-placeholder': 'true' });
+  placeholder.textContent = placeholderText;
+  const input = makeEl('div', {
+    'data-composer-input': 'true',
+    contenteditable: String(editable),
+    'data-phase': phase,
+  });
+  const baseQuery = globalThis.document.querySelector;
+  globalThis.document.querySelector = (selector) => {
+    if (selector === '[data-composer-placeholder]') return placeholder;
+    if (selector === '[data-composer-input]') return input;
+    return baseQuery(selector);
+  };
+  return { dom, placeholder };
+}
+
+const inertComposer = installComposerProbe({
+  placeholderText: 'Choose a workspace to start',
+  editable: false,
+  phase: 'inert',
+});
+applyWithLayout({ isLoopback: false, remoteLayout: 'phone' });
+await sleep(120);
+check(
+  '手机布局：未选工作区时保留选择器占位提示，不替换成短输入占位',
+  inertComposer.placeholder.getAttribute('data-ra-placeholder-short') === null
+    && inertComposer.placeholder.getAttribute('data-ra-short-placeholder') === null,
+  JSON.stringify([...inertComposer.placeholder._attrs]),
+);
+
+const editableComposer = installComposerProbe({
+  placeholderText: 'Describe what you want to build, / commands, @ files or sessions',
+  editable: true,
+  phase: 'plain',
+});
+applyWithLayout({ isLoopback: false, remoteLayout: 'phone' });
+await sleep(120);
+check(
+  '手机布局：可输入的远程输入框仍使用短占位 Message…',
+  editableComposer.placeholder.getAttribute('data-ra-placeholder-short') === ''
+    && editableComposer.placeholder.getAttribute('data-ra-short-placeholder') === 'Message…',
+  JSON.stringify([...editableComposer.placeholder._attrs]),
+);
+
 const deskDom = installDom({ width: 390, coarse: true });
 applyWithLayout({ isLoopback: false, remoteLayout: 'desktop' });
 await sleep(100);
